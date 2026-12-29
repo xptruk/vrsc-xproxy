@@ -3,7 +3,7 @@
 
 [package]
 name = "vrsc-xproxy"
-version = "1.1.0"
+version = "1.2.1"
 edition = "2021"
 authors = ["Siptruk"]
 description = "Lightweight open-source Stratum proxy for Verus Coin (VRSC) with embedded monitoring dashboard"
@@ -17,6 +17,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

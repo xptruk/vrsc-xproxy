@@ -4,7 +4,9 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
-- v1.1.0: Added responsive mobile-friendly layout, hover/tap metric info tooltips (fixed downward positioning + Workers table tooltips), Min/Avg/Max summary inside the sparkline tooltip, per-worker Uptime / Offline timestamp column, and GitHub copyright footer.
+- v1.2.1: Restored full Workers table tooltips, merged Agent/Address and Hashrate/Avg Hash columns, added Upstream Pools table tooltips, removed Updated timestamp from Network (VRSC) card, and kept floating tooltip portal with conditional transparent scrollbar (3+ workers).
+- v1.2.0: Added global VRSC Network card (hashrate, difficulty, block height) and average share interval display.
+- v1.1.0: Added responsive mobile-friendly layout, hover/tap metric info tooltips, Min/Avg/Max summary in sparkline tooltip, per-worker Uptime / Offline timestamp column, and GitHub copyright footer.
 - v1.0.1: Added global and per-worker average hashrate (retained for offline workers), moved Current Diff to Active Pool card, and added Avg line/label to the sparkline chart.
 - v1.0.0: Initial public release with Light/Dark embedded dashboard, worker filter tabs, auto-scaling hashrate, and interactive SVG sparkline.
 -->
@@ -28,6 +30,8 @@ Change Log:
       --accent-soft: rgba(37, 99, 235, 0.14);
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
       --popover-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+      --scroll-thumb: rgba(100, 116, 139, 0.28);
+      --scroll-thumb-hover: rgba(100, 116, 139, 0.5);
     }
     [data-theme="dark"] {
       --bg: #0b1120;
@@ -43,6 +47,8 @@ Change Log:
       --accent-soft: rgba(56, 189, 248, 0.16);
       --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
       --popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      --scroll-thumb: rgba(148, 163, 184, 0.22);
+      --scroll-thumb-hover: rgba(148, 163, 184, 0.42);
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     body { margin: 0; padding: 20px 16px; background: var(--bg); color: var(--text); }
@@ -65,7 +71,7 @@ Change Log:
     button:hover { border-color: var(--accent); }
 
     .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 12px; margin-bottom: 16px;
     }
     .card {
@@ -91,7 +97,7 @@ Change Log:
     .bad { color: var(--bad); }
     .warn { color: var(--warn); }
 
-    /* Inline hover/tap info popover (opens downward to prevent top clipping) */
+    /* Inline info button + floating fixed popover (never clipped by overflow/scroll containers) */
     .info-wrap {
       position: relative; display: inline-flex; align-items: center;
       vertical-align: middle;
@@ -108,22 +114,21 @@ Change Log:
       color: var(--accent); border-color: var(--accent);
     }
     .info-popover {
-      position: absolute; top: calc(100% + 8px); left: 50%;
-      transform: translateX(-50%); width: 230px;
+      display: none;
+    }
+    #floatingTooltip {
+      position: fixed; top: 0; left: 0; width: 240px; max-width: calc(100vw - 24px);
       background: var(--card); color: var(--text);
       border: 1px solid var(--border); border-radius: 8px;
       padding: 8px 10px; font-size: 0.74rem; font-weight: 400;
       line-height: 1.45; text-transform: none; letter-spacing: 0;
       white-space: normal; text-align: left;
-      box-shadow: var(--popover-shadow); z-index: 40;
+      box-shadow: var(--popover-shadow); z-index: 9999;
       opacity: 0; visibility: hidden; pointer-events: none;
-      transition: opacity 0.14s ease;
+      transition: opacity 0.12s ease;
     }
-    .info-popover.align-right { left: auto; right: -6px; transform: none; }
-    .info-popover.align-left { left: -6px; right: auto; transform: none; }
-    .info-wrap:hover .info-popover,
-    .info-wrap.open .info-popover {
-      opacity: 1; visibility: visible; pointer-events: auto;
+    #floatingTooltip.visible {
+      opacity: 1; visibility: visible;
     }
 
     .chart-header, .section-header {
@@ -171,16 +176,50 @@ Change Log:
 
     .section { margin-bottom: 16px; }
     .table-wrap {
-      width: 100%; overflow-x: auto;
+      width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
       -webkit-overflow-scrolling: touch;
       padding-bottom: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
     }
+    .table-wrap.scrollable {
+      max-height: 230px;
+      overflow-y: auto;
+    }
+    .table-wrap::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .table-wrap::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .table-wrap::-webkit-scrollbar-thumb {
+      background: var(--scroll-thumb);
+      border-radius: 999px;
+    }
+    .table-wrap::-webkit-scrollbar-thumb:hover {
+      background: var(--scroll-thumb-hover);
+    }
+    .table-wrap::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
     h2 { font-size: 0.95rem; font-weight: 600; margin: 0; }
-    .section-title-only { margin-bottom: 10px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .section-title-only { margin-bottom: 10px; display: flex; align-items: center; gap: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
+    th {
+      color: var(--muted); font-size: 0.71rem; text-transform: uppercase;
+      letter-spacing: 0.04em; background: var(--card);
+    }
+    .table-wrap.scrollable thead th {
+      position: sticky; top: 0; z-index: 2;
+    }
     th .th-wrap { display: inline-flex; align-items: center; gap: 4px; }
+    .cell-stack { display: flex; flex-direction: column; gap: 2px; line-height: 1.25; }
+    .cell-sub { font-size: 0.75rem; color: var(--muted); }
     tbody tr:last-child td { border-bottom: none; }
     tr.offline { opacity: 0.68; }
     .badge {
@@ -190,7 +229,7 @@ Change Log:
     .badge.active { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.1); }
     .badge.offline { color: var(--bad); border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); }
     .badge.standby { color: var(--muted); }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.81rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79rem; }
 
     footer {
       text-align: center; font-size: 0.78rem; color: var(--muted);
@@ -220,7 +259,7 @@ Change Log:
       .tab-btn { flex: 1; text-align: center; padding: 6px 8px; }
       table { font-size: 0.81rem; }
       th, td { padding: 8px 6px; }
-      .info-popover { width: 195px; font-size: 0.72rem; }
+      #floatingTooltip { width: 205px; font-size: 0.72rem; }
     }
     @media (max-width: 400px) {
       .grid { grid-template-columns: 1fr; }
@@ -232,7 +271,7 @@ Change Log:
     <header>
       <div class="brand">
         <span class="dot" id="connDot"></span>
-        <h1>vrsc-xproxy <span class="version" id="version">v1.1.0</span></h1>
+        <h1>vrsc-xproxy <span class="version" id="version">v1.2.1</span></h1>
       </div>
       <div class="header-actions">
         <span class="updated" id="lastUpdated">Waiting for data...</span>
@@ -246,7 +285,7 @@ Change Log:
           <div class="label">Total Hashrate</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Total Hashrate">?</button>
-            <span class="info-popover align-left">Effective short-term hashrate estimated from accepted shares over the rolling 5-minute window (minimum 120s elapsed to avoid first-share spikes).</span>
+            <span class="info-popover">Effective short-term hashrate estimated from accepted shares over the rolling 5-minute window (minimum 120s elapsed to avoid first-share spikes).</span>
           </span>
         </div>
         <div class="value" id="hashrate">0.00 KH/s</div>
@@ -254,7 +293,7 @@ Change Log:
           <span id="avgSub">Avg: 0.00 KH/s</span>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Avg Hashrate">?</button>
-            <span class="info-popover align-left">Session average hashrate: total <b>Accepted Share Diff</b> × <code>2³²</code> ÷ session uptime (frozen at disconnect time for offline workers).</span>
+            <span class="info-popover">Session average hashrate: total <b>Accepted Share Diff</b> × <code>2³²</code> ÷ session uptime (frozen at disconnect time for offline workers).</span>
           </span>
         </div>
       </div>
@@ -263,13 +302,26 @@ Change Log:
         <div class="label-row">
           <div class="label">Active Pool</div>
           <span class="info-wrap">
-            <button type="button" class="info-btn" aria-label="Info Current Diff">?</button>
-            <span class="info-popover">Shows the currently connected upstream pool, round-trip latency, and target difficulty (<b>Current Diff</b>) sent via <code>mining.set_target</code> / <code>set_difficulty</code>.</span>
+            <button type="button" class="info-btn" aria-label="Info Active Pool">?</button>
+            <span class="info-popover">Currently connected upstream pool, round-trip latency, and target difficulty (<b>Current Diff</b>) sent via <code>mining.set_target</code> / <code>set_difficulty</code>.</span>
           </span>
         </div>
         <div class="value status-row"><span id="pool">-</span></div>
         <div class="sub" id="latencySub">Latency: -</div>
         <div class="sub" id="diffSub">Current Diff: -</div>
+      </div>
+
+      <div class="card">
+        <div class="label-row">
+          <div class="label">Network (VRSC)</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Network VRSC">?</button>
+            <span class="info-popover">Global VRSC network hashrate, difficulty, and current block height cached from the external API URLs configured in <code>[network]</code>.</span>
+          </span>
+        </div>
+        <div class="value" id="netHashrate">-</div>
+        <div class="sub" id="netDiffSub">Diff: -</div>
+        <div class="sub" id="netBlockSub">Block: -</div>
       </div>
 
       <div class="card">
@@ -282,6 +334,13 @@ Change Log:
         </div>
         <div class="value" id="shares">0 / 0 / 0</div>
         <div class="sub" id="acceptRate">Accept Rate: -</div>
+        <div class="sub">
+          <span id="avgIntervalSub">Avg Interval: -</span>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Avg Share Interval">?</button>
+            <span class="info-popover">Average time between accepted shares across all miners (<code>uptime_secs ÷ accepted</code>).</span>
+          </span>
+        </div>
       </div>
 
       <div class="card">
@@ -289,7 +348,7 @@ Change Log:
           <div class="label">Accepted Share Diff</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Accepted Diff">?</button>
-            <span class="info-popover align-right">Sum of the pool's assigned target difficulty for every accepted share. Used to calculate session average hashrate without re-hashing on CPU.</span>
+            <span class="info-popover">Sum of the pool's assigned target difficulty for every accepted share. Used to calculate session average hashrate without re-hashing on CPU.</span>
           </span>
         </div>
         <div class="value" id="acceptedDiff">0.0000</div>
@@ -301,7 +360,7 @@ Change Log:
           <div class="label">Workers (Active / Off)</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Workers Count">?</button>
-            <span class="info-popover align-right">Active connected workers vs. retained offline workers (capped at 50 oldest records evicted automatically to bound RAM usage).</span>
+            <span class="info-popover">Active connected workers vs. retained offline workers (capped at 50 oldest records evicted automatically to bound RAM usage).</span>
           </span>
         </div>
         <div class="value" id="workersCount">0 / 0</div>
@@ -315,7 +374,7 @@ Change Log:
           Hashrate History
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Hashrate History">?</button>
-            <span class="info-popover align-left">Sampled every 30s into an in-memory ring buffer. Dashed orange line marks the global session average. Hover or tap the chart to inspect exact points.</span>
+            <span class="info-popover">Sampled every 30s into an in-memory ring buffer. Dashed orange line marks the global session average. Hover or tap the chart to inspect exact points.</span>
           </span>
         </h2>
         <span class="chart-meta" id="chartMeta">Collecting data...</span>
@@ -331,7 +390,7 @@ Change Log:
           Workers
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Workers Table">?</button>
-            <span class="info-popover align-left">Shows connected and recently disconnected miners. Reconnecting workers sharing the same <code>(name, IP)</code> merge their cumulative share totals cleanly.</span>
+            <span class="info-popover">Connected and recently disconnected miners. Reconnecting workers sharing the same <code>(name, IP)</code> merge their cumulative share totals cleanly.</span>
           </span>
         </h2>
         <div class="tabs" role="tablist" aria-label="Worker filter">
@@ -340,7 +399,7 @@ Change Log:
           <button class="tab-btn" type="button" data-filter="all" id="tabAll">All (0)</button>
         </div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" id="workersTableWrap">
         <table>
           <thead>
             <tr>
@@ -350,34 +409,47 @@ Change Log:
                 <span class="th-wrap">Uptime / Offline
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Uptime / Offline">?</button>
-                    <span class="info-popover align-left">Elapsed connected time when Active (<code>now - connected_at</code>), or the timestamp when recorded offline (<code>disconnected_at</code>).</span>
-                  </span>
-                </span>
-              </th>
-              <th>Agent</th>
-              <th>Address</th>
-              <th>
-                <span class="th-wrap">Hashrate
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Worker Hashrate">?</button>
-                    <span class="info-popover">Short-term effective hashrate over the rolling 5-minute window (min 120s elapsed). Shows 0 when offline.</span>
+                    <span class="info-popover">Elapsed connected time when Active (<code>now - connected_at</code>), or the timestamp when recorded offline (<code>disconnected_at</code>).</span>
                   </span>
                 </span>
               </th>
               <th>
-                <span class="th-wrap">Avg Hashrate
+                <span class="th-wrap">Agent / Address
                   <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Worker Avg Hashrate">?</button>
-                    <span class="info-popover">Per-worker session average (<code>Acc Diff × 2³² ÷ duration</code>). Frozen at disconnect time for offline workers.</span>
+                    <button type="button" class="info-btn" aria-label="Info Agent / Address">?</button>
+                    <span class="info-popover">Top: miner software user-agent string sent on <code>mining.subscribe</code>. Bottom: downstream client IP and TCP port.</span>
                   </span>
                 </span>
               </th>
-              <th>Acc / Rej / Stale</th>
+              <th>
+                <span class="th-wrap">Hashrate / Avg Hash
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Hashrate / Avg Hash">?</button>
+                    <span class="info-popover">Top: short-term effective hashrate over the 5-minute rolling window (0 when offline). Bottom: session average hashrate (frozen at disconnect time when offline).</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Acc / Rej / Stale
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Worker Shares">?</button>
+                    <span class="info-popover">Cumulative shares submitted by this worker: Accepted / Rejected / Stale.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Avg Interval
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Worker Avg Interval">?</button>
+                    <span class="info-popover">Average time between accepted shares for this worker (<code>duration ÷ accepted</code>). Frozen when offline.</span>
+                  </span>
+                </span>
+              </th>
               <th>
                 <span class="th-wrap">Acc Diff
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Worker Acc Diff">?</button>
-                    <span class="info-popover align-right">Cumulative assigned target difficulty of all accepted shares submitted by this worker.</span>
+                    <span class="info-popover">Cumulative assigned target difficulty of all accepted shares submitted by this worker.</span>
                   </span>
                 </span>
               </th>
@@ -385,33 +457,88 @@ Change Log:
                 <span class="th-wrap">Prefix
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Prefix">?</button>
-                    <span class="info-popover align-right">Unique hex <code>extranonce2</code> mux slot prefix prepended to this worker's submits to prevent nonce collisions.</span>
+                    <span class="info-popover">Unique hex <code>extranonce2</code> mux slot prefix prepended to this worker's submits to prevent nonce collisions.</span>
                   </span>
                 </span>
               </th>
             </tr>
           </thead>
           <tbody id="workersBody">
-            <tr><td colspan="10" style="color:var(--muted)">No active workers</td></tr>
+            <tr><td colspan="9" style="color:var(--muted)">No active workers</td></tr>
           </tbody>
         </table>
       </div>
     </div>
 
     <div class="card section">
-      <h2 class="section-title-only">Upstream Pools</h2>
+      <h2 class="section-title-only">
+        Upstream Pools
+        <span class="info-wrap">
+          <button type="button" class="info-btn" aria-label="Info Upstream Pools">?</button>
+          <span class="info-popover">Ordered list of upstream Verus pools configured in <code>[[pools]]</code>. The first healthy pool is active; automatic failover triggers on disconnect.</span>
+        </span>
+      </h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Name</th>
-              <th>Endpoint</th>
-              <th>TLS</th>
-              <th>Status</th>
-              <th>Latency</th>
-              <th>Shares</th>
-              <th>Acc Diff</th>
-              <th>Failovers</th>
+              <th>
+                <span class="th-wrap">Endpoint
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Endpoint">?</button>
+                    <span class="info-popover">Configured upstream pool <code>host:port</code> address.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">TLS
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool TLS">?</button>
+                    <span class="info-popover">Indicates whether the upstream Stratum connection uses encrypted TLS/SSL (<code>rustls</code>).</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Status
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Status">?</button>
+                    <span class="info-popover"><b>Active</b> means this pool is currently receiving shares; <b>Standby</b> means ready for failover.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Latency
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Latency">?</button>
+                    <span class="info-popover">Last measured round-trip time (in ms) between submitting a share and receiving the pool's response.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Shares
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Shares">?</button>
+                    <span class="info-popover">Total Accepted / Rejected / Stale shares sent to this pool.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Acc Diff
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Acc Diff">?</button>
+                    <span class="info-popover">Cumulative target difficulty of accepted shares credited by this pool.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Failovers
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Pool Failovers">?</button>
+                    <span class="info-popover">Number of times this pool disconnected or dropped and triggered failover recovery.</span>
+                  </span>
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody id="poolsBody"></tbody>
@@ -425,6 +552,8 @@ Change Log:
       &middot; Created by <strong>Siptruk</strong>
     </footer>
   </div>
+
+  <div id="floatingTooltip" role="tooltip"></div>
 
   <script>
     const root = document.documentElement;
@@ -444,19 +573,70 @@ Change Log:
 
     document.getElementById('footerYear').textContent = new Date().getFullYear();
 
-    // Tap/click support for inline metric info popovers (works alongside desktop hover)
+    // Floating tooltip manager (prevents clipping inside scrollable tables & screen edges)
+    const floatingTip = document.getElementById('floatingTooltip');
+    let activeTipBtn = null;
+
+    function positionFloatingTip(btn, html) {
+      floatingTip.innerHTML = html;
+      floatingTip.classList.add('visible');
+
+      const rect = btn.getBoundingClientRect();
+      const tipW = floatingTip.offsetWidth || 240;
+      const tipH = floatingTip.offsetHeight || 60;
+      const pad = 12;
+
+      let left = rect.left + rect.width / 2 - tipW / 2;
+      left = Math.max(pad, Math.min(window.innerWidth - tipW - pad, left));
+
+      let top = rect.bottom + 8;
+      if (top + tipH > window.innerHeight - pad && rect.top - tipH - 8 > pad) {
+        top = rect.top - tipH - 8;
+      }
+
+      floatingTip.style.left = `${left}px`;
+      floatingTip.style.top = `${top}px`;
+    }
+
+    function hideFloatingTip() {
+      floatingTip.classList.remove('visible');
+      if (activeTipBtn) {
+        activeTipBtn.closest('.info-wrap')?.classList.remove('open');
+        activeTipBtn = null;
+      }
+    }
+
     document.querySelectorAll('.info-btn').forEach(btn => {
+      const wrap = btn.closest('.info-wrap');
+      const pop = wrap?.querySelector('.info-popover');
+      if (!pop) return;
+
+      btn.addEventListener('mouseenter', () => {
+        if (window.matchMedia('(hover: hover)').matches) {
+          positionFloatingTip(btn, pop.innerHTML);
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (window.matchMedia('(hover: hover)').matches && activeTipBtn !== btn) {
+          floatingTip.classList.remove('visible');
+        }
+      });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const wrap = btn.closest('.info-wrap');
-        const wasOpen = wrap.classList.contains('open');
-        document.querySelectorAll('.info-wrap.open').forEach(w => w.classList.remove('open'));
-        if (!wasOpen) wrap.classList.add('open');
+        if (activeTipBtn === btn) {
+          hideFloatingTip();
+        } else {
+          hideFloatingTip();
+          activeTipBtn = btn;
+          wrap.classList.add('open');
+          positionFloatingTip(btn, pop.innerHTML);
+        }
       });
     });
-    document.addEventListener('click', () => {
-      document.querySelectorAll('.info-wrap.open').forEach(w => w.classList.remove('open'));
-    });
+
+    document.addEventListener('click', hideFloatingTip);
+    window.addEventListener('scroll', hideFloatingTip, true);
+    window.addEventListener('resize', hideFloatingTip);
 
     let workerFilter = 'active';
     let cachedWorkers = [];
@@ -491,6 +671,17 @@ Change Log:
       const m = Math.floor((secs % 3600) / 60);
       if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
       return `${m}m`;
+    }
+
+    function formatInterval(secs) {
+      if (secs == null || isNaN(secs) || secs <= 0) return '-';
+      const rounded = Math.round(secs);
+      if (rounded < 60) return `${secs.toFixed(1)}s`;
+      const h = Math.floor(rounded / 3600);
+      const m = Math.floor((rounded % 3600) / 60);
+      const s = rounded % 60;
+      if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+      return s > 0 ? `${m}m ${s}s` : `${m}m`;
     }
 
     function formatTimeLabel(unixSecs) {
@@ -546,6 +737,9 @@ Change Log:
           ? offlineList
           : workers;
 
+      // Enable vertical scrollbar only when 3 or more workers are displayed
+      document.getElementById('workersTableWrap').classList.toggle('scrollable', filtered.length >= 3);
+
       const emptyLabel = workerFilter === 'active'
         ? 'No active workers'
         : workerFilter === 'offline'
@@ -554,16 +748,25 @@ Change Log:
 
       const wb = document.getElementById('workersBody');
       wb.innerHTML = filtered.length === 0
-        ? `<tr><td colspan="10" style="color:var(--muted)">${emptyLabel}</td></tr>`
+        ? `<tr><td colspan="9" style="color:var(--muted)">${emptyLabel}</td></tr>`
         : filtered.map(w => `<tr class="${w.active ? '' : 'offline'}">
             <td><strong>${w.name}</strong></td>
             <td><span class="badge ${w.active ? 'active' : 'offline'}">${w.active ? 'Active' : 'Offline'}</span></td>
             <td>${formatWorkerTime(w)}</td>
-            <td>${w.agent}</td>
-            <td><code>${w.remote_addr}</code></td>
-            <td>${formatHashrate(w.hashrate_mh_s)}</td>
-            <td>${formatHashrate(w.avg_hashrate_mh_s)}</td>
+            <td>
+              <div class="cell-stack">
+                <span>${w.agent}</span>
+                <code class="cell-sub">${w.remote_addr}</code>
+              </div>
+            </td>
+            <td>
+              <div class="cell-stack">
+                <span>${formatHashrate(w.hashrate_mh_s)}</span>
+                <span class="cell-sub">Avg: ${formatHashrate(w.avg_hashrate_mh_s)}</span>
+              </div>
+            </td>
             <td>${w.accepted} / ${w.rejected} / ${w.stale}</td>
+            <td>${formatInterval(w.avg_share_interval_secs)}</td>
             <td>${formatDiff(w.accepted_diff)}</td>
             <td><code>${w.slot_prefix}</code></td>
           </tr>`).join('');
@@ -686,6 +889,8 @@ Change Log:
 
         document.getElementById('shares').textContent = `${st.accepted} / ${st.rejected} / ${st.stale}`;
         document.getElementById('acceptedDiff').textContent = formatDiff(st.accepted_diff);
+        document.getElementById('avgIntervalSub').textContent =
+          'Avg Interval: ' + formatInterval(st.avg_share_interval_secs);
         const totalShares = st.accepted + st.rejected + st.stale;
         const rateEl = document.getElementById('acceptRate');
         if (totalShares > 0) {
@@ -699,6 +904,13 @@ Change Log:
 
         document.getElementById('workersCount').textContent = `${st.active_workers} / ${st.inactive_workers}`;
         document.getElementById('uptimeSub').textContent = 'Uptime: ' + formatUptime(st.uptime_secs);
+
+        document.getElementById('netHashrate').textContent =
+          st.network_hashrate_mh_s != null ? formatHashrate(st.network_hashrate_mh_s) : '-';
+        document.getElementById('netDiffSub').textContent =
+          'Diff: ' + (st.network_difficulty != null ? formatDiff(st.network_difficulty) : '-');
+        document.getElementById('netBlockSub').textContent =
+          'Block: ' + (st.network_block_height != null ? st.network_block_height.toLocaleString() : '-');
 
         cachedAvgMh = st.avg_hashrate_mh_s || 0;
         renderSparkline(st.history);

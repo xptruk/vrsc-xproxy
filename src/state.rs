@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.0: Added global network_difficulty, network_hashrate_mh_s, network_block_height, network_updated_at cache, and avg_share_interval_secs (global and per-worker, frozen at disconnected_at for offline workers).
 // - v1.0.2: Shortened effective hashrate rolling window (HASHRATE_WINDOW_SECS) from 600s to 300s so short-term hashrate diverges faster from session average.
 // - v1.0.1: Added avg_hashrate_mh_s to StatusSnapshot and WorkerSnapshot (locked at disconnected_at for offline workers).
 // - v1.0.0: Initial public release with thread-safe state, worker reconnect deduplication, offline retention cap (50), and 6-decimal MH/s hashrate ring buffer.
@@ -49,6 +50,12 @@ fn round_diff(val: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
+/// Rounds share interval seconds to 1 decimal place.
+fn round_secs(val: f64) -> f64 {
+    let rounded = (val * 10.0).round() / 10.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
 fn merge_latest_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.max(y)),
@@ -81,6 +88,7 @@ pub struct WorkerSnapshot {
     pub accepted_diff: f64,
     pub hashrate_mh_s: f64,
     pub avg_hashrate_mh_s: f64,
+    pub avg_share_interval_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +145,21 @@ impl WorkerRecord {
         (self.accepted_diff * HASHES_PER_DIFF1 / elapsed) / 1_000_000.0
     }
 
+    /// Computes average seconds between accepted shares across the worker's active duration.
+    /// For offline workers, duration is frozen at disconnected_at.
+    pub fn avg_share_interval_secs(&self) -> Option<f64> {
+        if self.accepted == 0 {
+            return None;
+        }
+        let end_ts = if self.active {
+            now_unix_secs()
+        } else {
+            self.disconnected_at.unwrap_or_else(now_unix_secs)
+        };
+        let elapsed = end_ts.saturating_sub(self.connected_at).max(1) as f64;
+        Some(round_secs(elapsed / self.accepted as f64))
+    }
+
     pub fn to_snapshot(&self) -> WorkerSnapshot {
         WorkerSnapshot {
             id: self.id,
@@ -154,6 +177,7 @@ impl WorkerRecord {
             accepted_diff: round_diff(self.accepted_diff),
             hashrate_mh_s: round_mh_s(self.estimated_mh_s(HASHRATE_WINDOW_SECS)),
             avg_hashrate_mh_s: round_mh_s(self.avg_mh_s()),
+            avg_share_interval_secs: self.avg_share_interval_secs(),
         }
     }
 }
@@ -185,11 +209,16 @@ pub struct StatusSnapshot {
     pub inactive_workers: usize,
     pub total_hashrate_mh_s: f64,
     pub avg_hashrate_mh_s: f64,
+    pub avg_share_interval_secs: Option<f64>,
     pub accepted: u64,
     pub rejected: u64,
     pub stale: u64,
     pub accepted_diff: f64,
     pub current_difficulty: f64,
+    pub network_difficulty: Option<f64>,
+    pub network_hashrate_mh_s: Option<f64>,
+    pub network_block_height: Option<u64>,
+    pub network_updated_at: Option<u64>,
     pub history: Vec<HashratePoint>,
 }
 
@@ -197,6 +226,10 @@ pub struct InnerState {
     pub started_at: u64,
     pub active_pool_idx: Option<usize>,
     pub current_difficulty: f64,
+    pub network_difficulty: Option<f64>,
+    pub network_hashrate_mh_s: Option<f64>,
+    pub network_block_height: Option<u64>,
+    pub network_updated_at: Option<u64>,
     pub pools: Vec<PoolSnapshot>,
     pub workers: HashMap<u64, WorkerRecord>,
     pub history: VecDeque<HashratePoint>,
@@ -264,11 +297,42 @@ impl AppState {
                 started_at: now_unix_secs(),
                 active_pool_idx: None,
                 current_difficulty: 1.0,
+                network_difficulty: None,
+                network_hashrate_mh_s: None,
+                network_block_height: None,
+                network_updated_at: None,
                 pools,
                 workers: HashMap::new(),
                 history: VecDeque::with_capacity(history_capacity),
                 history_capacity,
             })),
+        }
+    }
+
+    pub async fn set_network_info(
+        &self,
+        diff: Option<f64>,
+        hashrate_mh_s: Option<f64>,
+        block_height: Option<u64>,
+    ) {
+        let mut st = self.inner.write().await;
+        if let Some(d) = diff {
+            if d.is_finite() && d > 0.0 {
+                st.network_difficulty = Some(round_diff(d));
+            }
+        }
+        if let Some(h) = hashrate_mh_s {
+            if h.is_finite() && h > 0.0 {
+                st.network_hashrate_mh_s = Some(round_mh_s(h));
+            }
+        }
+        if let Some(b) = block_height {
+            if b > 0 {
+                st.network_block_height = Some(b);
+            }
+        }
+        if diff.is_some() || hashrate_mh_s.is_some() || block_height.is_some() {
+            st.network_updated_at = Some(now_unix_secs());
         }
     }
 
@@ -474,6 +538,11 @@ impl AppState {
         } else {
             0.0
         };
+        let avg_share_interval_secs = if accepted > 0 {
+            Some(round_secs(uptime_secs.max(1) as f64 / accepted as f64))
+        } else {
+            None
+        };
 
         StatusSnapshot {
             version: env!("CARGO_PKG_VERSION"),
@@ -485,11 +554,16 @@ impl AppState {
             inactive_workers,
             total_hashrate_mh_s: total_mh_s,
             avg_hashrate_mh_s: round_mh_s(avg_mh_s),
+            avg_share_interval_secs,
             accepted,
             rejected,
             stale,
             accepted_diff: round_diff(accepted_diff),
             current_difficulty: st.current_difficulty,
+            network_difficulty: st.network_difficulty,
+            network_hashrate_mh_s: st.network_hashrate_mh_s,
+            network_block_height: st.network_block_height,
+            network_updated_at: st.network_updated_at,
             history: st.history.iter().cloned().collect(),
         }
     }

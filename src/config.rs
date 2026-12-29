@@ -2,6 +2,7 @@
 // File: src/config.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.0: Added optional NetworkConfig section (`[network]`) with api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
 // - v1.0.0: Initial public release with TOML configuration loader and validation for proxy, web, and upstream pools.
 
 use serde::Deserialize;
@@ -12,6 +13,8 @@ use std::path::Path;
 pub struct AppConfig {
     pub proxy: ProxyConfig,
     pub web: WebConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
     pub pools: Vec<PoolConfig>,
 }
 
@@ -45,6 +48,20 @@ pub struct PoolConfig {
     pub password: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NetworkConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub api_url: String,
+    #[serde(default)]
+    pub diff_api_url: String,
+    #[serde(default)]
+    pub block_api_url: String,
+    #[serde(default = "default_network_refresh_secs")]
+    pub refresh_secs: u64,
+}
+
 fn default_client_timeout() -> u64 {
     300
 }
@@ -63,6 +80,10 @@ fn default_worker_name() -> String {
 
 fn default_password() -> String {
     "x".to_string()
+}
+
+fn default_network_refresh_secs() -> u64 {
+    300
 }
 
 impl PoolConfig {
@@ -93,5 +114,17 @@ impl AppConfig {
             return Err("proxy.mux_prefix_bytes must be 1 or 2.".to_string());
         }
         Ok(cfg)
+    }
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_url: String::new(),
+            diff_api_url: String::new(),
+            block_api_url: String::new(),
+            refresh_secs: default_network_refresh_secs(),
+        }
     }
 }

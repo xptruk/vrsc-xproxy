@@ -2,7 +2,8 @@
 # File: config.example.toml
 # Author: Siptruk
 # Change Log:
-# - v1.0.0: Initial public release example configuration for downstream listener, upstream failover pools, and web dashboard.
+# - v1.2.0: Added optional [network] section with separate api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
+# - v1.0.0: Initial public release configuration for downstream listener, upstream failover pools, and web dashboard.
 
 [proxy]
 # Local Stratum TCP listen address for downstream miners
@@ -11,14 +12,35 @@ listen = "0.0.0.0:3333"
 client_timeout_secs = 300
 # Number of bytes carved from upstream extranonce2 for worker multiplexing (1 = up to 255 workers, 2 = up to 65535 workers)
 mux_prefix_bytes = 1
-# Maximum hashrate history samples stored in RAM ring buffer
+# Maximum hashrate history samples stored in RAM ring buffer (sampled every 30s)
 history_capacity = 120
 
 [web]
 # Embedded monitoring dashboard & JSON API bind address
 listen = "0.0.0.0:8080"
 
+[network]
+# Optional external JSON API polling for global VRSC network stats
+enabled = true
+# Primary endpoint (network hashrate; also checked for difficulty & block height if present)
+api_url = "https://insight.verus.io/api/status?q=getMiningInfo"
+# Optional separate endpoint for global difficulty
+diff_api_url = "https://insight.verus.io/api/status?q=getdifficulty"
+# Optional separate endpoint for current block height
+block_api_url = "https://insight.verus.io/api/status?q=getnetworkhashps"
+# Refresh interval in seconds (minimum 60, default 300 = 5 minutes)
+refresh_secs = 300
+
 # Ordered list of upstream Verus pools (first healthy pool is active; automatic failover on drop)
+[[pools]]
+name = "vapor-sg"
+host = "sg.vipor.net"
+port = 5140
+tls = true
+wallet = "YOUR_VRSC_WALLET_ADDRESS"
+worker_name = "vrsc_xproxy"
+password = "x"
+
 [[pools]]
 name = "luckpool-ap"
 host = "ap.luckpool.net"
@@ -33,15 +55,6 @@ name = "luckpool-eu-ssl"
 host = "eu.luckpool.net"
 port = 3958
 tls = true
-wallet = "YOUR_VRSC_WALLET_ADDRESS"
-worker_name = "vrsc_xproxy"
-password = "x"
-
-[[pools]]
-name = "cedric-crispin"
-host = "verus.cedric-crispin.com"
-port = 4000
-tls = false
 wallet = "YOUR_VRSC_WALLET_ADDRESS"
 worker_name = "vrsc_xproxy"
 password = "x"

@@ -2,16 +2,32 @@
 Project Name: vrsc-xproxy
 File: CHANGELOG.md
 Author: Siptruk
-Change Log:
-- v1.1.0: Added responsive mobile-friendly dashboard layout, hover/tap metric info tooltips, Min/Avg/Max summary in sparkline tooltip, and per-worker Uptime / Offline timestamp column.
-- v1.0.2: Shortened effective hashrate rolling window from 600s to 300s so short-term hashrate diverges faster from session average.
-- v1.0.1: Added global and per-worker average hashrate (retained for offline workers) and moved Current Diff to the Active Pool card.
-- v1.0.0: Initial public release consolidating core proxy, dashboard, JSON API, and documentation.
 -->
 
 # Changelog
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
+
+## v1.2.1 - Dashboard Tooltip & Layout Polish
+
+### Added
+- Inline hover/tap info tooltips (`?`) for all **Upstream Pools** table columns (`Endpoint`, `TLS`, `Status`, `Latency`, `Shares`, `Acc Diff`, `Failovers`) in `src/web/index.html`.
+- Floating fixed-position tooltip portal (`#floatingTooltip`) so metric info popovers are never clipped by table scroll containers or screen edges.
+
+### Changed
+- Merged **Agent** and **Address** into a single stacked **Agent / Address** column in the **Workers** table in `src/web/index.html`.
+- Merged **Hashrate** and **Avg Hashrate** into a single stacked **Hashrate / Avg Hash** column in the **Workers** table in `src/web/index.html`.
+- Restored all **Workers** table column tooltips (`Uptime / Offline`, `Agent / Address`, `Hashrate / Avg Hash`, `Acc / Rej / Stale`, `Avg Interval`, `Acc Diff`, `Prefix`).
+- Kept conditional thin transparent vertical scrollbar on the **Workers** table (enabled when 3 or more rows are displayed).
+
+### Removed
+- Removed the **Updated** timestamp line from the **Network (VRSC)** card in `src/web/index.html` to keep the card compact (displaying hashrate, difficulty, and block height).
+
+## v1.2.0 - Global VRSC Network Card & Average Share Interval
+
+### Added
+- Global **Network (VRSC)** dashboard card displaying network hashrate, difficulty, and block height polled from the URLs configured in `[network]`.
+- Average share submission interval (`Avg Interval`) displayed globally on the **Shares (A / R / S)** card and per worker in the **Workers** table.
 
 ## v1.1.0 - Dashboard UX & Mobile Responsiveness
 

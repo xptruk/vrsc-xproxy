@@ -2,6 +2,8 @@
 // File: src/main.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.1: Added "info" JSON nesting support and unit-aware difficulty parser (e.g. "495.07324471 G"), plus automatic block height fallback from diff_api_url.
+// - v1.2.0: Added optional background network fetcher task (spawn_network_fetcher) supporting separate api_url, diff_api_url, and block_api_url, "mininginfo" nesting, string hashrate units, and custom User-Agent.
 // - v1.0.0: Initial public release wiring runtime config, shared state, Stratum tasks, history sampler, and Axum web server.
 
 mod config;
@@ -9,14 +11,207 @@ mod state;
 mod stratum;
 mod web;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, NetworkConfig};
 use crate::state::AppState;
 use crate::stratum::{downstream, upstream, DownstreamSubmit, SubscribeContext, UpstreamEvent};
+use serde_json::Value;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, RwLock};
-use tracing::info;
+use tracing::{info, warn};
+
+/// Parses a numeric or unit-suffixed string (e.g. "495.07324471 G") into a plain f64.
+fn parse_scaled_number(val: &Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        let lower = s.trim().to_lowercase();
+        let mut parts = lower.split_whitespace();
+        if let Some(num_str) = parts.next() {
+            if let Ok(num) = num_str.replace(',', "").parse::<f64>() {
+                let unit = parts.next().unwrap_or("");
+                let multiplier = match unit {
+                    "t" | "th/s" | "ths" => 1_000_000_000_000.0,
+                    "g" | "gh/s" | "ghs" => 1_000_000_000.0,
+                    "m" | "mh/s" | "mhs" => 1_000_000.0,
+                    "k" | "kh/s" | "khs" => 1_000.0,
+                    _ => 1.0,
+                };
+                return Some(num * multiplier);
+            }
+        }
+    }
+    None
+}
+
+fn extract_f64_by_keys(val: &Value, keys: &[&str]) -> Option<f64> {
+    if let Some(n) = parse_scaled_number(val) {
+        return Some(n);
+    }
+    for k in keys {
+        if let Some(v) = val.get(*k) {
+            if let Some(n) = parse_scaled_number(v) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+fn extract_u64_by_keys(val: &Value, keys: &[&str]) -> Option<u64> {
+    if let Some(n) = val.as_u64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        if let Ok(n) = s.trim().replace(',', "").parse::<u64>() {
+            return Some(n);
+        }
+    }
+    for k in keys {
+        if let Some(v) = val.get(*k) {
+            if let Some(n) = v.as_u64() {
+                return Some(n);
+            }
+            if let Some(s) = v.as_str() {
+                if let Ok(n) = s.trim().replace(',', "").parse::<u64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses hashrate values whether numeric (H/s) or human-readable strings (e.g. "97.37 GH/s").
+fn parse_hashrate_to_mh_s(val: &Value, keys: &[&str]) -> Option<f64> {
+    for k in keys {
+        if let Some(v) = val.get(*k) {
+            if let Some(h_s) = parse_scaled_number(v) {
+                return Some(h_s / 1_000_000.0);
+            }
+        }
+    }
+    None
+}
+
+fn unwrap_network_root(json: &Value) -> &Value {
+    json.get("mininginfo")
+        .or_else(|| json.get("info"))
+        .or_else(|| json.get("result"))
+        .unwrap_or(json)
+}
+
+async fn spawn_network_fetcher(net_cfg: NetworkConfig, state: AppState) {
+    let has_any_url = !net_cfg.api_url.trim().is_empty()
+        || !net_cfg.diff_api_url.trim().is_empty()
+        || !net_cfg.block_api_url.trim().is_empty();
+    if !net_cfg.enabled || !has_any_url {
+        return;
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("vrsc-xproxy/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Failed to initialize network HTTP client: {}", e);
+            return;
+        }
+    };
+
+    let interval = Duration::from_secs(net_cfg.refresh_secs.max(60));
+    let mut ticker = tokio::time::interval(interval);
+
+    info!(
+        "VRSC network info fetcher enabled (api_url={}, diff_api_url={}, block_api_url={}, interval={}s)",
+        net_cfg.api_url,
+        net_cfg.diff_api_url,
+        net_cfg.block_api_url,
+        interval.as_secs()
+    );
+
+    loop {
+        ticker.tick().await;
+        let mut diff: Option<f64> = None;
+        let mut net_mh_s: Option<f64> = None;
+        let mut block_height: Option<u64> = None;
+
+        if !net_cfg.api_url.trim().is_empty() {
+            match client.get(&net_cfg.api_url).send().await {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(json) => {
+                        let root = unwrap_network_root(&json);
+
+                        diff = extract_f64_by_keys(root, &["difficulty", "network_difficulty", "diff"]);
+                        net_mh_s = if let Some(mh) = extract_f64_by_keys(root, &["network_hashrate_mh_s"]) {
+                            Some(mh)
+                        } else {
+                            parse_hashrate_to_mh_s(root, &["networkhashps", "network_hashrate", "hashrate"])
+                        };
+                        block_height = extract_u64_by_keys(root, &["blocks", "blockheight", "block_height", "height"]);
+                    }
+                    Err(e) => warn!("Failed to parse network API JSON: {}", e),
+                },
+                Err(e) => warn!("Network API fetch failed: {}", e),
+            }
+        }
+
+        if !net_cfg.diff_api_url.trim().is_empty() {
+            match client.get(&net_cfg.diff_api_url).send().await {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(json) => {
+                        let root = unwrap_network_root(&json);
+                        if let Some(d) = extract_f64_by_keys(root, &["difficulty", "network_difficulty", "diff"]) {
+                            diff = Some(d);
+                        } else {
+                            warn!("Difficulty API response missing expected field: {}", json);
+                        }
+                        if block_height.is_none() {
+                            block_height = extract_u64_by_keys(root, &["blocks", "blockheight", "block_height", "height"]);
+                        }
+                    }
+                    Err(e) => warn!("Failed to parse difficulty API JSON: {}", e),
+                },
+                Err(e) => warn!("Difficulty API fetch failed: {}", e),
+            }
+        }
+
+        if !net_cfg.block_api_url.trim().is_empty() {
+            match client.get(&net_cfg.block_api_url).send().await {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(json) => {
+                        let root = unwrap_network_root(&json);
+                        if let Some(b) = extract_u64_by_keys(root, &["blocks", "blockheight", "block_height", "height"]) {
+                            block_height = Some(b);
+                        }
+                        if diff.is_none() {
+                            diff = extract_f64_by_keys(root, &["difficulty", "network_difficulty", "diff"]);
+                        }
+                        if net_mh_s.is_none() {
+                            net_mh_s = parse_hashrate_to_mh_s(root, &["networkhashps", "network_hashrate", "hashrate"]);
+                        }
+                    }
+                    Err(e) => warn!("Failed to parse block API JSON: {}", e),
+                },
+                Err(e) => warn!("Block API fetch failed: {}", e),
+            }
+        }
+
+        if diff.is_some() || net_mh_s.is_some() || block_height.is_some() {
+            state.set_network_info(diff, net_mh_s, block_height).await;
+            info!(
+                "Updated VRSC network info: diff={:?}, hashrate_mh_s={:?}, block={:?}",
+                diff, net_mh_s, block_height
+            );
+        } else {
+            warn!("Network API response missing expected difficulty/hashrate/block fields");
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() {
@@ -56,6 +251,9 @@ async fn main() {
             hist_state.sample_history().await;
         }
     });
+
+    // Optional periodic global VRSC network difficulty, hashrate & block height fetcher
+    tokio::spawn(spawn_network_fetcher(cfg.network.clone(), state.clone()));
 
     let web_state = state.clone();
     let web_addr = cfg.web.listen.clone();
