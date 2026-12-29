@@ -1,0 +1,273 @@
+// Project Name: vrsc-xproxy
+// File: src/stratum/downstream.rs
+// Author: Siptruk
+// Change Log:
+// - v1.0.0: Initial public release with downstream TCP Stratum server, idle timeout enforcement, and Verus mining.submit rewrite (params[3]).
+
+use crate::state::AppState;
+use crate::stratum::mux::ExtranonceMux;
+use crate::stratum::{parse_worker_name, DownstreamSubmit, SubscribeContext, UpstreamEvent};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tracing::{debug, info, warn};
+
+pub type WorkerSenderMap = Arc<RwLock<HashMap<u64, mpsc::Sender<String>>>>;
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_downstream_server(
+    bind_addr: String,
+    mux_prefix_bytes: usize,
+    client_timeout_secs: u64,
+    state: AppState,
+    sub_ctx: Arc<RwLock<SubscribeContext>>,
+    bcast_tx: broadcast::Sender<UpstreamEvent>,
+    submit_tx: mpsc::Sender<DownstreamSubmit>,
+    mut reply_rx: mpsc::Receiver<(u64, String)>,
+) {
+    let listener = TcpListener::bind(&bind_addr)
+        .await
+        .expect("Failed to bind downstream Stratum TCP port");
+    info!(
+        "Downstream Stratum server listening on {} (timeout={}s)",
+        bind_addr, client_timeout_secs
+    );
+
+    let mux = Arc::new(Mutex::new(ExtranonceMux::new(mux_prefix_bytes)));
+    let worker_senders: WorkerSenderMap = Arc::new(RwLock::new(HashMap::new()));
+
+    // Route upstream share replies back to their originating downstream worker
+    let senders_for_replies = worker_senders.clone();
+    tokio::spawn(async move {
+        while let Some((worker_id, json_line)) = reply_rx.recv().await {
+            if let Some(tx) = senders_for_replies.read().await.get(&worker_id).cloned() {
+                let _ = tx.send(json_line).await;
+            }
+        }
+    });
+
+    let mut next_worker_id: u64 = 1;
+    loop {
+        match listener.accept().await {
+            Ok((stream, addr)) => {
+                let worker_id = next_worker_id;
+                next_worker_id += 1;
+
+                let prefix = match mux.lock().await.allocate_prefix() {
+                    Some(p) => p,
+                    None => {
+                        warn!("No free extranonce2 mux slot for {}", addr);
+                        continue;
+                    }
+                };
+
+                let state_c = state.clone();
+                let sub_ctx_c = sub_ctx.clone();
+                let bcast_rx = bcast_tx.subscribe();
+                let submit_tx_c = submit_tx.clone();
+                let mux_c = mux.clone();
+                let senders_c = worker_senders.clone();
+
+                tokio::spawn(async move {
+                    handle_worker(
+                        worker_id,
+                        stream,
+                        addr.to_string(),
+                        prefix,
+                        client_timeout_secs,
+                        state_c,
+                        sub_ctx_c,
+                        bcast_rx,
+                        submit_tx_c,
+                        mux_c,
+                        senders_c,
+                    )
+                    .await;
+                });
+            }
+            Err(e) => {
+                warn!("Downstream accept error: {}", e);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_worker(
+    worker_id: u64,
+    stream: TcpStream,
+    remote_addr: String,
+    slot_prefix: String,
+    client_timeout_secs: u64,
+    state: AppState,
+    sub_ctx: Arc<RwLock<SubscribeContext>>,
+    mut bcast_rx: broadcast::Receiver<UpstreamEvent>,
+    submit_tx: mpsc::Sender<DownstreamSubmit>,
+    mux: Arc<Mutex<ExtranonceMux>>,
+    worker_senders: WorkerSenderMap,
+) {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let (reply_tx, mut reply_rx) = mpsc::channel::<String>(64);
+    let read_timeout = Duration::from_secs(client_timeout_secs.max(30));
+
+    worker_senders.write().await.insert(worker_id, reply_tx);
+    state
+        .register_worker(worker_id, remote_addr.clone(), slot_prefix.clone())
+        .await;
+    info!(
+        "Worker #{} connected from {} (prefix={})",
+        worker_id, remote_addr, slot_prefix
+    );
+
+    let mut line_buf = String::new();
+    loop {
+        line_buf.clear();
+        tokio::select! {
+            read_res = tokio::time::timeout(read_timeout, reader.read_line(&mut line_buf)) => {
+                match read_res {
+                    Err(_) => {
+                        warn!(
+                            "Worker #{} timed out after {}s without activity",
+                            worker_id,
+                            read_timeout.as_secs()
+                        );
+                        break;
+                    }
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(_)) => {
+                        let trimmed = line_buf.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let req: Value = match serde_json::from_str(trimmed) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+
+                        match method {
+                            "mining.subscribe" => {
+                                if let Some(agent) = req.get("params").and_then(|p| p.get(0)).and_then(|v| v.as_str()) {
+                                    state.update_worker_identity(worker_id, None, Some(agent.to_string())).await;
+                                }
+                                let ctx = sub_ctx.read().await.clone();
+                                let (worker_en1, worker_en2_sz) = mux
+                                    .lock()
+                                    .await
+                                    .derive_worker_extranonce(&ctx.extranonce1, ctx.extranonce2_size, &slot_prefix);
+
+                                let resp = json!({
+                                    "id": req_id,
+                                    "result": [
+                                        [["mining.set_difficulty", "1"], ["mining.notify", "1"]],
+                                        worker_en1,
+                                        worker_en2_sz
+                                    ],
+                                    "error": Value::Null
+                                });
+                                if write_line(&mut write_half, &resp.to_string()).await.is_err() {
+                                    break;
+                                }
+                                if let Some(t) = ctx.last_set_target {
+                                    let _ = write_line(&mut write_half, &t).await;
+                                }
+                                if let Some(d) = ctx.last_set_difficulty {
+                                    let _ = write_line(&mut write_half, &d).await;
+                                }
+                                if let Some(n) = ctx.last_notify {
+                                    let _ = write_line(&mut write_half, &n).await;
+                                }
+                            }
+                            "mining.authorize" => {
+                                let raw_user = req
+                                    .get("params")
+                                    .and_then(|p| p.get(0))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let parsed_name = parse_worker_name(raw_user, worker_id);
+                                state.update_worker_identity(worker_id, Some(parsed_name), None).await;
+
+                                let resp = json!({
+                                    "id": req_id,
+                                    "result": true,
+                                    "error": Value::Null
+                                });
+                                if write_line(&mut write_half, &resp.to_string()).await.is_err() {
+                                    break;
+                                }
+                            }
+                            "mining.submit" => {
+                                let mut payload = req.clone();
+                                let up_en2_sz = sub_ctx.read().await.extranonce2_size;
+                                if let Some(params) = payload.get_mut("params").and_then(|p| p.as_array_mut()) {
+                                    // Verus / Equihash Stratum submit params:
+                                    // [worker, job_id, ntime, nonce_tail (extranonce2), solution]
+                                    let job_id = params.get(1).and_then(|v| v.as_str()).unwrap_or("-").to_string();
+                                    let ntime = params.get(2).and_then(|v| v.as_str()).unwrap_or("-").to_string();
+                                    if let Some(en2_val) = params.get_mut(3) {
+                                        if let Some(en2_str) = en2_val.as_str() {
+                                            let merged = mux.lock().await.rewrite_submit_extranonce2(
+                                                up_en2_sz,
+                                                &slot_prefix,
+                                                en2_str,
+                                            );
+                                            info!(
+                                                "Worker #{} submit job={} ntime={} en2={}->{}",
+                                                worker_id, job_id, ntime, en2_str, merged
+                                            );
+                                            *en2_val = Value::String(merged);
+                                        }
+                                    }
+                                }
+                                let _ = submit_tx
+                                    .send(DownstreamSubmit {
+                                        worker_id,
+                                        client_req_id: req_id,
+                                        payload,
+                                    })
+                                    .await;
+                            }
+                            _ => {
+                                let resp = json!({
+                                    "id": req_id,
+                                    "result": true,
+                                    "error": Value::Null
+                                });
+                                let _ = write_line(&mut write_half, &resp.to_string()).await;
+                            }
+                        }
+                    }
+                    Ok(Err(_)) => break,
+                }
+            }
+            Ok(ev) = bcast_rx.recv() => {
+                debug!("Worker #{} forwarding upstream event: {}", worker_id, ev.method);
+                if write_line(&mut write_half, &ev.raw_line).await.is_err() {
+                    break;
+                }
+            }
+            Some(reply_line) = reply_rx.recv() => {
+                if write_line(&mut write_half, &reply_line).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    worker_senders.write().await.remove(&worker_id);
+    state.remove_worker(worker_id).await;
+    mux.lock().await.release_prefix(&slot_prefix);
+    info!("Worker #{} disconnected ({})", worker_id, remote_addr);
+}
+
+async fn write_line<W: AsyncWriteExt + Unpin>(writer: &mut W, line: &str) -> Result<(), std::io::Error> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await
+}

@@ -1,0 +1,22 @@
+# Project Name: vrsc-xproxy
+# File: deploy/vrsc-xproxy.service
+# Author: Siptruk
+# Change Log:
+# - v1.0.0: Initial public release systemd service unit using standard system paths.
+
+[Unit]
+Description=vrsc-xproxy Stratum Proxy for Verus Coin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vrsc-xproxy /etc/vrsc-xproxy/config.toml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

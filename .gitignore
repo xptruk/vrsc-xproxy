@@ -1,0 +1,14 @@
+# Local configuration with wallet addresses
+config.toml
+
+# Internal documentation (kept local)
+docs/
+
+# Rust build artifacts
+target/
+
+# OS & editor files
+.DS_Store
+.vscode/
+*.swp
+*.log

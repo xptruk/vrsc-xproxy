@@ -1,0 +1,95 @@
+<!--
+Project Name: vrsc-xproxy
+File: CHANGELOG.md
+Author: Siptruk
+Change Log:
+- v1.0.0: Initial public release consolidating core proxy, dashboard, JSON API, and documentation.
+-->
+
+# Changelog
+
+All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
+
+## v0.1.6 - Dashboard Sparkline UX Improvements
+
+### Changed
+- Replaced the raw `Samples` counter in the **Hashrate History** chart header with a human-readable time range (e.g., `Last 12m`, `Last 1h 5m`) in `src/web/index.html`.
+
+### Added
+- Added interactive hover/touch tooltip points (timestamp + auto-scaled hashrate) with a vertical crosshair line on the SVG sparkline in `src/web/index.html`.
+
+### Fixed
+- Excluded zero startup samples (recorded before the miner submits its first share) when computing the displayed `Min` hashrate label in `src/web/index.html`, while keeping the chart Y-axis baseline anchored at `0`.
+
+### Verified
+- Confirmed live dashboard displays the lowest active non-zero hashrate in `Min` instead of remaining locked at `0.00 KH/s`.
+
+## v0.1.5 - Retention Cap, Multi-Worker Simulation & Failover Verification
+
+### Added
+- Added `MAX_OFFLINE_WORKERS = 50` retention cap in `src/state.rs` to evict the oldest offline worker records automatically and bound RAM usage on 24/7 deployments.
+- Added async Python Stratum simulator (`tests/sim_multi_worker.py`) to test concurrent worker connections, unique `extranonce` prefix allocation, and offline retention limits.
+
+### Verified
+- Verified 20/20 concurrent simulated workers connect with 20 unique `extranonce1` prefixes (`en2_sz=3`) and zero errors.
+- Verified 60/60 simulated workers connect cleanly and cap `inactive_workers` at exactly `50` in `/api/status` after disconnect.
+- Verified live upstream failover drill succeeds cleanly to backup pool (`luckpool-ap`, `45 ms` latency).
+
+### Deferred
+- Deferred compatibility testing for `ccminer`, `SRBMiner-Multi`, `VerusMiner9000`, and `yaccfe` due to upstream Verus version mismatches; current live testing uses `vaim`.
+
+## v0.1.4 - Hashrate Precision, Clean Reconnect & TLS Idle Handling
+
+### Fixed
+- Fixed MH/s rounding mismatch between total hashrate, worker rows, and sparkline history in `src/state.rs` by rounding to 6 decimal places (`0.001 KH/s` precision).
+- Stopped carrying over old `recent_shares` on worker reconnect (and cleared `recent_shares` on disconnect) in `src/state.rs` to eliminate >1 MH/s spikes while preserving cumulative share totals (`accepted`, `rejected`, `stale`, `accepted_diff`, `last_share_at`).
+- Handled `rustls` `ErrorKind::UnexpectedEof` (peer closing idle TLS connection without `close_notify`) as a clean EOF in `src/stratum/upstream.rs`.
+- Retried the same upstream pool on clean/idle close (`DisconnectReason::CleanClose`) instead of immediately failing over or incrementing `failovers`.
+
+### Verified
+- Confirmed idle disconnects on `sg.vipor.net:5140` reconnect cleanly to `vapor-sg` with `failovers: 0`.
+
+## v0.1.3 - Dashboard Tabs, Auto-Scaling & Target Calibration
+
+### Added
+- Separate **Active**, **Offline**, and **All** worker filter tabs with live counts in `src/web/index.html`.
+- Automatic hashrate unit scaling (`KH/s`, `MH/s`, `GH/s`, `TH/s`) across KPI cards, sparkline meta, and worker table in `src/web/index.html`.
+- Full 256-bit (64 hex char) big-endian `parse_target_difficulty` conversion and `INFO` logging for `mining.set_target` / `mining.set_difficulty` in `src/stratum/upstream.rs`.
+- Offline worker deduplication in `src/state.rs` matching `(name, IP)` without relying on ephemeral TCP source ports.
+
+### Changed
+- Calibrated `estimated_mh_s` in `src/state.rs` using exact `HASHES_PER_DIFF1` (`4_295_032_833.0`, i.e., `2^64 / 0xffff0000`).
+- Raised minimum hashrate estimation window to `120s` (`MIN_HASHRATE_WINDOW_SECS`) to smooth early share spikes.
+
+### Verified
+- Confirmed `sg.vipor.net:5140` target `00000078787878...` converts accurately to `diff=0.00830065`.
+
+## v0.1.2 - Dashboard & Worker Retention
+
+### Added
+- Active vs. offline worker state retention in `src/state.rs` (`active`, `disconnected_at`) instead of deleting disconnected workers immediately.
+- Accumulated `accepted_diff` tracking per worker, per pool, and globally in `/api/status`.
+- Zero-dependency SVG hashrate sparkline, formatted uptime, acceptance rate, and failover count columns in `src/web/index.html`.
+- Project documentation suite (`README.md`, `CHANGELOG.md`, `docs/00_coding_guidelines.md`–`docs/04_API.md`).
+
+### Changed
+- Sorted `/api/workers` output with active workers first, followed by worker ID ascending.
+
+## v0.1.1 - Verus Submit Fix & Compiler Cleanup
+
+### Fixed
+- Fixed Verus/Equihash `mining.submit` parameter indexing by prepending the `extranonce2` mux prefix to `params[3]` (`nonce_tail`) instead of `params[2]` (`ntime`).
+- Resolved `rustls` runtime `CryptoProvider` panic and deprecation warning by explicitly using `rustls::crypto::aws_lc_rs::default_provider()`.
+- Cleared remaining compiler warnings by enforcing `proxy.client_timeout_secs` on downstream worker reads and logging `UpstreamEvent.method` at `debug` level.
+
+### Verified
+- Confirmed live `ACCEPTED` shares (5/5, 22-67 ms latency) with `vaim/0.1.92` mining through `vrsc-xproxy` to `sg.vipor.net:5140` (TLS).
+
+## v0.1.0 - Initial Prototype
+
+### Added
+- Initial modular Rust project structure (`config.rs`, `state.rs`, `stratum/{mod,upstream,downstream,mux}.rs`, `web/{mod.rs,index.html}`).
+- Upstream TCP/TLS Stratum client with automatic failover across configured `[[pools]]`.
+- Local downstream TCP Stratum server with `extranonce2` prefix allocator and recycler.
+- Axum HTTP server serving embedded Light/Dark dashboard and `/api/status`, `/api/workers`, `/api/pools`.
+- Compact release profile (`opt-level = "s"`, `lto = "thin"`, `strip = true`, `panic = "abort"`).

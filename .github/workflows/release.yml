@@ -1,0 +1,41 @@
+# Project Name: vrsc-xproxy
+# File: .github/workflows/release.yml
+# Author: Siptruk
+# Change Log:
+# - v1.0.0: Initial public release GitHub Actions workflow for building and publishing release binaries.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release archive
+        run: |
+          mkdir -p dist
+          cp target/release/vrsc-xproxy dist/
+          cp config.example.toml README.md CHANGELOG.md LICENSE dist/
+          tar -czvf "vrsc-xproxy-${{ github.ref_name }}-linux-x86_64.tar.gz" -C dist .
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "vrsc-xproxy-${{ github.ref_name }}-linux-x86_64.tar.gz"
+          generate_release_notes: true

@@ -1,0 +1,479 @@
+// Project Name: vrsc-xproxy
+// File: src/state.rs
+// Author: Siptruk
+// Change Log:
+// - v1.0.0: Initial public release with thread-safe state, worker reconnect deduplication, offline retention cap (50), and 6-decimal MH/s hashrate ring buffer.
+
+use crate::config::PoolConfig;
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::RwLock;
+
+// Expected hashes per diff-1 share relative to target 0x00000000ffff0000 * 2^192
+const HASHES_PER_DIFF1: f64 = 4_295_032_833.0;
+// Rolling window (seconds) used to estimate worker hashrate
+const HASHRATE_WINDOW_SECS: u64 = 600;
+// Minimum elapsed window (seconds) used for smoothing early share spikes
+const MIN_HASHRATE_WINDOW_SECS: u64 = 120;
+// Maximum number of offline worker records kept in memory
+const MAX_OFFLINE_WORKERS: usize = 50;
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Extracts IP host from "IP:PORT" without relying on the ephemeral TCP source port.
+fn extract_ip(remote_addr: &str) -> &str {
+    remote_addr
+        .rsplit_once(':')
+        .map(|(ip, _)| ip)
+        .unwrap_or(remote_addr)
+}
+
+/// Rounds MH/s to 6 decimal places (0.001 KH/s precision) and normalizes -0.0 to 0.0.
+fn round_mh_s(val: f64) -> f64 {
+    let rounded = (val * 1_000_000.0).round() / 1_000_000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Rounds accumulated difficulty to 4 decimal places and normalizes -0.0 to 0.0.
+fn round_diff(val: f64) -> f64 {
+    let rounded = (val * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+fn merge_latest_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HashratePoint {
+    pub timestamp: u64,
+    pub mh_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerSnapshot {
+    pub id: u64,
+    pub name: String,
+    pub agent: String,
+    pub remote_addr: String,
+    pub slot_prefix: String,
+    pub active: bool,
+    pub connected_at: u64,
+    pub disconnected_at: Option<u64>,
+    pub last_share_at: Option<u64>,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub stale: u64,
+    pub accepted_diff: f64,
+    pub hashrate_mh_s: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkerRecord {
+    pub id: u64,
+    pub name: String,
+    pub agent: String,
+    pub remote_addr: String,
+    pub slot_prefix: String,
+    pub active: bool,
+    pub connected_at: u64,
+    pub disconnected_at: Option<u64>,
+    pub last_share_at: Option<u64>,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub stale: u64,
+    pub accepted_diff: f64,
+    pub recent_shares: VecDeque<(u64, f64)>, // (unix_secs, difficulty)
+}
+
+impl WorkerRecord {
+    pub fn estimated_mh_s(&self, window_secs: u64) -> f64 {
+        if !self.active {
+            return 0.0;
+        }
+        let now = now_unix_secs();
+        let cutoff = now.saturating_sub(window_secs);
+        let diff_sum: f64 = self
+            .recent_shares
+            .iter()
+            .filter(|(ts, _)| *ts >= cutoff)
+            .map(|(_, d)| *d)
+            .sum();
+        if diff_sum <= 0.0 {
+            return 0.0;
+        }
+        let min_window = MIN_HASHRATE_WINDOW_SECS.min(window_secs);
+        let elapsed = (now.saturating_sub(self.connected_at)).clamp(min_window, window_secs) as f64;
+        (diff_sum * HASHES_PER_DIFF1 / elapsed) / 1_000_000.0
+    }
+
+    pub fn to_snapshot(&self) -> WorkerSnapshot {
+        WorkerSnapshot {
+            id: self.id,
+            name: self.name.clone(),
+            agent: self.agent.clone(),
+            remote_addr: self.remote_addr.clone(),
+            slot_prefix: self.slot_prefix.clone(),
+            active: self.active,
+            connected_at: self.connected_at,
+            disconnected_at: self.disconnected_at,
+            last_share_at: self.last_share_at,
+            accepted: self.accepted,
+            rejected: self.rejected,
+            stale: self.stale,
+            accepted_diff: round_diff(self.accepted_diff),
+            hashrate_mh_s: round_mh_s(self.estimated_mh_s(HASHRATE_WINDOW_SECS)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PoolSnapshot {
+    pub name: String,
+    pub endpoint: String,
+    pub tls: bool,
+    pub active: bool,
+    pub connected: bool,
+    pub latency_ms: Option<u64>,
+    pub difficulty: f64,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub stale: u64,
+    pub accepted_diff: f64,
+    pub failovers: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusSnapshot {
+    pub version: &'static str,
+    pub uptime_secs: u64,
+    pub active_pool: Option<String>,
+    pub pool_connected: bool,
+    pub pool_latency_ms: Option<u64>,
+    pub active_workers: usize,
+    pub inactive_workers: usize,
+    pub total_hashrate_mh_s: f64,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub stale: u64,
+    pub accepted_diff: f64,
+    pub current_difficulty: f64,
+    pub history: Vec<HashratePoint>,
+}
+
+pub struct InnerState {
+    pub started_at: u64,
+    pub active_pool_idx: Option<usize>,
+    pub current_difficulty: f64,
+    pub pools: Vec<PoolSnapshot>,
+    pub workers: HashMap<u64, WorkerRecord>,
+    pub history: VecDeque<HashratePoint>,
+    pub history_capacity: usize,
+}
+
+impl InnerState {
+    fn total_active_mh_s(&self) -> f64 {
+        let sum: f64 = self
+            .workers
+            .values()
+            .filter(|w| w.active)
+            .map(|w| round_mh_s(w.estimated_mh_s(HASHRATE_WINDOW_SECS)))
+            .sum();
+        round_mh_s(sum)
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    inner: Arc<RwLock<InnerState>>,
+}
+
+impl AppState {
+    pub fn new(pool_cfgs: &[PoolConfig], history_capacity: usize) -> Self {
+        let pools = pool_cfgs
+            .iter()
+            .map(|p| PoolSnapshot {
+                name: p.name.clone(),
+                endpoint: p.endpoint(),
+                tls: p.tls,
+                active: false,
+                connected: false,
+                latency_ms: None,
+                difficulty: 1.0,
+                accepted: 0,
+                rejected: 0,
+                stale: 0,
+                accepted_diff: 0.0,
+                failovers: 0,
+            })
+            .collect();
+
+        Self {
+            inner: Arc::new(RwLock::new(InnerState {
+                started_at: now_unix_secs(),
+                active_pool_idx: None,
+                current_difficulty: 1.0,
+                pools,
+                workers: HashMap::new(),
+                history: VecDeque::with_capacity(history_capacity),
+                history_capacity,
+            })),
+        }
+    }
+
+    pub async fn set_pool_active(&self, idx: usize, connected: bool, latency_ms: Option<u64>) {
+        let mut st = self.inner.write().await;
+        if connected {
+            st.active_pool_idx = Some(idx);
+        }
+        for (i, pool) in st.pools.iter_mut().enumerate() {
+            if i == idx {
+                pool.active = connected;
+                pool.connected = connected;
+                if latency_ms.is_some() {
+                    pool.latency_ms = latency_ms;
+                }
+            } else if connected {
+                pool.active = false;
+                pool.connected = false;
+            }
+        }
+    }
+
+    pub async fn record_pool_failover(&self, idx: usize) {
+        let mut st = self.inner.write().await;
+        if let Some(pool) = st.pools.get_mut(idx) {
+            pool.connected = false;
+            pool.active = false;
+            pool.failovers += 1;
+        }
+    }
+
+    pub async fn set_difficulty(&self, diff: f64) {
+        let mut st = self.inner.write().await;
+        st.current_difficulty = diff;
+        if let Some(idx) = st.active_pool_idx {
+            if let Some(pool) = st.pools.get_mut(idx) {
+                pool.difficulty = diff;
+            }
+        }
+    }
+
+    pub async fn register_worker(&self, id: u64, remote_addr: String, slot_prefix: String) {
+        let mut st = self.inner.write().await;
+        st.workers.insert(
+            id,
+            WorkerRecord {
+                id,
+                name: format!("worker-{}", id),
+                agent: "unknown".to_string(),
+                remote_addr,
+                slot_prefix,
+                active: true,
+                connected_at: now_unix_secs(),
+                disconnected_at: None,
+                last_share_at: None,
+                accepted: 0,
+                rejected: 0,
+                stale: 0,
+                accepted_diff: 0.0,
+                recent_shares: VecDeque::new(),
+            },
+        );
+    }
+
+    /// Updates worker identity and merges cumulative share stats from any matching offline record
+    /// sharing the same (name, IP). Does not carry over old recent_shares so hashrate starts fresh.
+    pub async fn update_worker_identity(&self, id: u64, name: Option<String>, agent: Option<String>) {
+        let mut st = self.inner.write().await;
+
+        let target_ip = match st.workers.get(&id) {
+            Some(w) => extract_ip(&w.remote_addr).to_string(),
+            None => return,
+        };
+
+        let stale_ids: Vec<u64> = if let Some(ref new_name) = name {
+            st.workers
+                .iter()
+                .filter(|(other_id, w)| {
+                    **other_id != id
+                        && !w.active
+                        && w.name == *new_name
+                        && extract_ip(&w.remote_addr) == target_ip
+                })
+                .map(|(other_id, _)| *other_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut merged_accepted = 0u64;
+        let mut merged_rejected = 0u64;
+        let mut merged_stale = 0u64;
+        let mut merged_diff = 0.0f64;
+        let mut merged_last_share: Option<u64> = None;
+
+        for old_id in stale_ids {
+            if let Some(old) = st.workers.remove(&old_id) {
+                merged_accepted += old.accepted;
+                merged_rejected += old.rejected;
+                merged_stale += old.stale;
+                merged_diff += old.accepted_diff;
+                merged_last_share = merge_latest_opt(merged_last_share, old.last_share_at);
+            }
+        }
+
+        if let Some(w) = st.workers.get_mut(&id) {
+            if let Some(n) = name {
+                w.name = n;
+            }
+            if let Some(a) = agent {
+                w.agent = a;
+            }
+            w.accepted += merged_accepted;
+            w.rejected += merged_rejected;
+            w.stale += merged_stale;
+            w.accepted_diff += merged_diff;
+            w.last_share_at = merge_latest_opt(w.last_share_at, merged_last_share);
+        }
+    }
+
+    /// Marks the worker as inactive instead of removing it so history remains visible,
+    /// while evicting the oldest offline workers beyond MAX_OFFLINE_WORKERS.
+    pub async fn remove_worker(&self, id: u64) {
+        let mut st = self.inner.write().await;
+        if let Some(w) = st.workers.get_mut(&id) {
+            w.active = false;
+            w.disconnected_at = Some(now_unix_secs());
+            w.recent_shares.clear();
+        }
+
+        let mut offline_workers: Vec<(u64, u64)> = st
+            .workers
+            .iter()
+            .filter(|(_, w)| !w.active)
+            .map(|(wid, w)| (*wid, w.disconnected_at.unwrap_or(0)))
+            .collect();
+
+        if offline_workers.len() > MAX_OFFLINE_WORKERS {
+            // Sort oldest disconnected first, breaking ties by lower worker ID
+            offline_workers.sort_by_key(|(wid, disc_at)| (*disc_at, *wid));
+            let excess = offline_workers.len() - MAX_OFFLINE_WORKERS;
+            for (evict_id, _) in offline_workers.into_iter().take(excess) {
+                st.workers.remove(&evict_id);
+            }
+        }
+    }
+
+    pub async fn record_share(&self, worker_id: u64, accepted: bool, is_stale: bool, latency_ms: u64) {
+        let mut st = self.inner.write().await;
+        let now = now_unix_secs();
+        let diff = st.current_difficulty;
+        let active_idx = st.active_pool_idx;
+
+        if let Some(idx) = active_idx {
+            if let Some(pool) = st.pools.get_mut(idx) {
+                pool.latency_ms = Some(latency_ms);
+                if accepted {
+                    pool.accepted += 1;
+                    pool.accepted_diff += diff;
+                } else if is_stale {
+                    pool.stale += 1;
+                } else {
+                    pool.rejected += 1;
+                }
+            }
+        }
+
+        if let Some(w) = st.workers.get_mut(&worker_id) {
+            if accepted {
+                w.accepted += 1;
+                w.accepted_diff += diff;
+                w.last_share_at = Some(now);
+                w.recent_shares.push_back((now, diff));
+                let cutoff = now.saturating_sub(HASHRATE_WINDOW_SECS);
+                while let Some((ts, _)) = w.recent_shares.front() {
+                    if *ts < cutoff {
+                        w.recent_shares.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+            } else if is_stale {
+                w.stale += 1;
+            } else {
+                w.rejected += 1;
+            }
+        }
+    }
+
+    pub async fn sample_history(&self) {
+        let mut st = self.inner.write().await;
+        let total_mh_s = st.total_active_mh_s();
+        let cap = st.history_capacity;
+        if st.history.len() >= cap {
+            st.history.pop_front();
+        }
+        st.history.push_back(HashratePoint {
+            timestamp: now_unix_secs(),
+            mh_s: total_mh_s,
+        });
+    }
+
+    pub async fn status_snapshot(&self) -> StatusSnapshot {
+        let st = self.inner.read().await;
+        let active_pool = st.active_pool_idx.and_then(|i| st.pools.get(i));
+        let (accepted, rejected, stale, accepted_diff) =
+            st.pools.iter().fold((0, 0, 0, 0.0), |acc, p| {
+                (
+                    acc.0 + p.accepted,
+                    acc.1 + p.rejected,
+                    acc.2 + p.stale,
+                    acc.3 + p.accepted_diff,
+                )
+            });
+        let active_workers = st.workers.values().filter(|w| w.active).count();
+        let inactive_workers = st.workers.len().saturating_sub(active_workers);
+
+        StatusSnapshot {
+            version: env!("CARGO_PKG_VERSION"),
+            uptime_secs: now_unix_secs().saturating_sub(st.started_at),
+            active_pool: active_pool.map(|p| p.name.clone()),
+            pool_connected: active_pool.map(|p| p.connected).unwrap_or(false),
+            pool_latency_ms: active_pool.and_then(|p| p.latency_ms),
+            active_workers,
+            inactive_workers,
+            total_hashrate_mh_s: st.total_active_mh_s(),
+            accepted,
+            rejected,
+            stale,
+            accepted_diff: round_diff(accepted_diff),
+            current_difficulty: st.current_difficulty,
+            history: st.history.iter().cloned().collect(),
+        }
+    }
+
+    pub async fn workers_snapshot(&self) -> Vec<WorkerSnapshot> {
+        let st = self.inner.read().await;
+        let mut list: Vec<WorkerSnapshot> = st.workers.values().map(|w| w.to_snapshot()).collect();
+        // Sort active workers first, then by worker ID ascending
+        list.sort_by_key(|w| (!w.active, w.id));
+        list
+    }
+
+    pub async fn pools_snapshot(&self) -> Vec<PoolSnapshot> {
+        let st = self.inner.read().await;
+        st.pools.clone()
+    }
+}

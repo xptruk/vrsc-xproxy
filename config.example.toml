@@ -1,0 +1,47 @@
+# Project Name: vrsc-xproxy
+# File: config.example.toml
+# Author: Siptruk
+# Change Log:
+# - v1.0.0: Initial public release example configuration for downstream listener, upstream failover pools, and web dashboard.
+
+[proxy]
+# Local Stratum TCP listen address for downstream miners
+listen = "0.0.0.0:3333"
+# Downstream request timeout in seconds
+client_timeout_secs = 300
+# Number of bytes carved from upstream extranonce2 for worker multiplexing (1 = up to 255 workers, 2 = up to 65535 workers)
+mux_prefix_bytes = 1
+# Maximum hashrate history samples stored in RAM ring buffer
+history_capacity = 120
+
+[web]
+# Embedded monitoring dashboard & JSON API bind address
+listen = "0.0.0.0:8080"
+
+# Ordered list of upstream Verus pools (first healthy pool is active; automatic failover on drop)
+[[pools]]
+name = "luckpool-ap"
+host = "ap.luckpool.net"
+port = 3956
+tls = false
+wallet = "YOUR_VRSC_WALLET_ADDRESS"
+worker_name = "vrsc_xproxy"
+password = "x"
+
+[[pools]]
+name = "luckpool-eu-ssl"
+host = "eu.luckpool.net"
+port = 3958
+tls = true
+wallet = "YOUR_VRSC_WALLET_ADDRESS"
+worker_name = "vrsc_xproxy"
+password = "x"
+
+[[pools]]
+name = "cedric-crispin"
+host = "verus.cedric-crispin.com"
+port = 4000
+tls = false
+wallet = "YOUR_VRSC_WALLET_ADDRESS"
+worker_name = "vrsc_xproxy"
+password = "x"

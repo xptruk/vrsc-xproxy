@@ -1,0 +1,32 @@
+# Project Name: vrsc-xproxy
+# Author: Siptruk
+# Change Log:
+# - v1.0.0: Initial Cargo configuration with tokio, axum, rustls, and compact release profile.
+
+[package]
+name = "vrsc-xproxy"
+version = "1.0.0"
+edition = "2021"
+authors = ["Siptruk"]
+description = "Lightweight open-source Stratum proxy for Verus Coin (VRSC) with embedded monitoring dashboard"
+license = "MIT"
+
+[dependencies]
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hex = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
