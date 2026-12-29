@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.0.2: Shortened effective hashrate rolling window (HASHRATE_WINDOW_SECS) from 600s to 300s so short-term hashrate diverges faster from session average.
 // - v1.0.1: Added avg_hashrate_mh_s to StatusSnapshot and WorkerSnapshot (locked at disconnected_at for offline workers).
 // - v1.0.0: Initial public release with thread-safe state, worker reconnect deduplication, offline retention cap (50), and 6-decimal MH/s hashrate ring buffer.
 
@@ -14,8 +15,8 @@ use tokio::sync::RwLock;
 
 // Expected hashes per diff-1 share relative to target 0x00000000ffff0000 * 2^192
 const HASHES_PER_DIFF1: f64 = 4_295_032_833.0;
-// Rolling window (seconds) for effective hashrate estimation
-const HASHRATE_WINDOW_SECS: u64 = 600;
+// Rolling window (seconds) for effective hashrate estimation (5 minutes)
+const HASHRATE_WINDOW_SECS: u64 = 300;
 // Minimum elapsed window (seconds) used for smoothing early share spikes
 const MIN_HASHRATE_WINDOW_SECS: u64 = 120;
 // Maximum number of offline worker records kept in memory

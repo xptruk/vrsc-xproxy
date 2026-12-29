@@ -3,6 +3,7 @@ Project Name: vrsc-xproxy
 File: CHANGELOG.md
 Author: Siptruk
 Change Log:
+- v1.0.2: Shortened effective hashrate rolling window from 600s to 300s so short-term hashrate diverges faster from session average.
 - v1.0.1: Added global and per-worker average hashrate (retained for offline workers) and moved Current Diff to the Active Pool card.
 - v1.0.0: Initial public release consolidating core proxy, dashboard, JSON API, and documentation.
 -->
@@ -10,6 +11,11 @@ Change Log:
 # Changelog
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
+
+## v1.0.2 - Shorter Hashrate Rolling Window
+
+### Changed
+- Shortened `HASHRATE_WINDOW_SECS` in `src/state.rs` from `600s` (10 minutes) to `300s` (5 minutes) while keeping `MIN_HASHRATE_WINDOW_SECS` at `120s`, allowing short-term `hashrate_mh_s` to diverge faster from session `avg_hashrate_mh_s` without introducing first-share spikes.
 
 ## v1.0.1 - Average Hashrate & Dashboard Card Polish
 
