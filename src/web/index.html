@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.1.0: Added responsive mobile-friendly layout, hover/tap metric info tooltips (fixed downward positioning + Workers table tooltips), Min/Avg/Max summary inside the sparkline tooltip, per-worker Uptime / Offline timestamp column, and GitHub copyright footer.
 - v1.0.1: Added global and per-worker average hashrate (retained for offline workers), moved Current Diff to Active Pool card, and added Avg line/label to the sparkline chart.
 - v1.0.0: Initial public release with Light/Dark embedded dashboard, worker filter tabs, auto-scaling hashrate, and interactive SVG sparkline.
 -->
@@ -26,6 +27,7 @@ Change Log:
       --accent: #2563eb;
       --accent-soft: rgba(37, 99, 235, 0.14);
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --popover-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
     }
     [data-theme="dark"] {
       --bg: #0b1120;
@@ -40,10 +42,12 @@ Change Log:
       --accent: #38bdf8;
       --accent-soft: rgba(56, 189, 248, 0.16);
       --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      --popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     body { margin: 0; padding: 20px 16px; background: var(--bg); color: var(--text); }
-    .container { max-width: 1160px; margin: 0 auto; }
+    .container { max-width: 1180px; margin: 0 auto; }
+
     header {
       display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between;
       align-items: center; margin-bottom: 18px;
@@ -51,7 +55,7 @@ Change Log:
     .brand { display: flex; align-items: center; gap: 10px; }
     h1 { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
     .version { font-size: 0.8rem; color: var(--muted); font-weight: 500; }
-    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .updated { font-size: 0.78rem; color: var(--muted); }
     button {
       padding: 6px 12px; border: 1px solid var(--border); background: var(--card);
@@ -59,20 +63,24 @@ Change Log:
       font-weight: 500; box-shadow: var(--shadow);
     }
     button:hover { border-color: var(--accent); }
+
     .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 12px; margin-bottom: 16px;
     }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
       padding: 14px 16px; box-shadow: var(--shadow);
     }
+    .label-row {
+      display: flex; align-items: center; gap: 6px;
+    }
     .label {
       font-size: 0.72rem; color: var(--muted); text-transform: uppercase;
       letter-spacing: 0.05em; font-weight: 600;
     }
-    .value { font-size: 1.35rem; font-weight: 700; margin-top: 6px; letter-spacing: -0.01em; }
-    .sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+    .value { font-size: 1.32rem; font-weight: 700; margin-top: 6px; letter-spacing: -0.01em; word-break: break-word; }
+    .sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .status-row { display: flex; align-items: center; gap: 8px; }
     .dot {
       width: 9px; height: 9px; border-radius: 50%; display: inline-block;
@@ -82,14 +90,50 @@ Change Log:
     .ok { color: var(--ok); }
     .bad { color: var(--bad); }
     .warn { color: var(--warn); }
+
+    /* Inline hover/tap info popover (opens downward to prevent top clipping) */
+    .info-wrap {
+      position: relative; display: inline-flex; align-items: center;
+      vertical-align: middle;
+    }
+    .info-btn {
+      width: 15px; height: 15px; padding: 0; border-radius: 50%;
+      border: 1px solid var(--border); background: var(--card-subtle);
+      color: var(--muted); font-size: 0.64rem; font-weight: 700;
+      line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+      cursor: help; box-shadow: none; flex-shrink: 0;
+      text-transform: none; letter-spacing: 0;
+    }
+    .info-btn:hover, .info-wrap.open .info-btn {
+      color: var(--accent); border-color: var(--accent);
+    }
+    .info-popover {
+      position: absolute; top: calc(100% + 8px); left: 50%;
+      transform: translateX(-50%); width: 230px;
+      background: var(--card); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-size: 0.74rem; font-weight: 400;
+      line-height: 1.45; text-transform: none; letter-spacing: 0;
+      white-space: normal; text-align: left;
+      box-shadow: var(--popover-shadow); z-index: 40;
+      opacity: 0; visibility: hidden; pointer-events: none;
+      transition: opacity 0.14s ease;
+    }
+    .info-popover.align-right { left: auto; right: -6px; transform: none; }
+    .info-popover.align-left { left: -6px; right: auto; transform: none; }
+    .info-wrap:hover .info-popover,
+    .info-wrap.open .info-popover {
+      opacity: 1; visibility: visible; pointer-events: auto;
+    }
+
     .chart-header, .section-header {
       display: flex; justify-content: space-between; align-items: center;
       flex-wrap: wrap; gap: 10px; margin-bottom: 12px;
     }
-    .chart-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
+    .chart-title, .section-title { font-size: 0.95rem; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 6px; }
     .chart-meta { font-size: 0.78rem; color: var(--muted); }
     .chart-wrap {
-      position: relative; width: 100%; height: 155px; background: var(--card-subtle);
+      position: relative; width: 100%; height: 165px; background: var(--card-subtle);
       border: 1px solid var(--border); border-radius: 8px; padding: 10px;
       display: flex; align-items: center; justify-content: center;
       touch-action: none;
@@ -98,34 +142,47 @@ Change Log:
     .chart-tooltip {
       position: absolute; top: 8px; left: 0; transform: translateX(-50%);
       background: var(--card); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 5px 8px; font-size: 0.75rem; font-weight: 600;
-      box-shadow: var(--shadow); pointer-events: none; white-space: nowrap;
-      opacity: 0; transition: opacity 0.1s ease; z-index: 5;
+      border-radius: 7px; padding: 7px 10px; font-size: 0.74rem; font-weight: 600;
+      box-shadow: var(--popover-shadow); pointer-events: none; white-space: nowrap;
+      opacity: 0; transition: opacity 0.1s ease; z-index: 10; line-height: 1.45;
     }
     .chart-tooltip.visible { opacity: 1; }
-    .chart-tooltip span { color: var(--muted); font-weight: 500; margin-right: 6px; }
-    .empty-chart { font-size: 0.85rem; color: var(--muted); }
+    .chart-tooltip .tt-main { display: flex; align-items: center; gap: 6px; }
+    .chart-tooltip .tt-time { color: var(--muted); font-weight: 500; }
+    .chart-tooltip .tt-stats {
+      margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border);
+      color: var(--muted); font-weight: 500; font-size: 0.69rem;
+    }
+    .chart-tooltip .tt-stats b { color: var(--text); font-weight: 600; }
+    .empty-chart { font-size: 0.85rem; color: var(--muted); text-align: center; padding: 0 12px; }
+
     .tabs {
       display: inline-flex; gap: 4px; padding: 3px;
       background: var(--card-subtle); border: 1px solid var(--border); border-radius: 8px;
+      max-width: 100%; overflow-x: auto;
     }
     .tab-btn {
-      padding: 4px 10px; border: none; background: transparent;
+      padding: 5px 11px; border: none; background: transparent;
       color: var(--muted); border-radius: 6px; font-size: 0.78rem;
-      font-weight: 600; cursor: pointer; box-shadow: none;
+      font-weight: 600; cursor: pointer; box-shadow: none; white-space: nowrap;
     }
     .tab-btn:hover { color: var(--text); }
-    .tab-btn.active {
-      background: var(--accent); color: #ffffff;
+    .tab-btn.active { background: var(--accent); color: #ffffff; }
+
+    .section { margin-bottom: 16px; }
+    .table-wrap {
+      width: 100%; overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: 4px;
     }
-    .section { margin-bottom: 16px; overflow-x: auto; }
     h2 { font-size: 0.95rem; font-weight: 600; margin: 0; }
     .section-title-only { margin-bottom: 10px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    th .th-wrap { display: inline-flex; align-items: center; gap: 4px; }
     tbody tr:last-child td { border-bottom: none; }
-    tr.offline { opacity: 0.65; }
+    tr.offline { opacity: 0.68; }
     .badge {
       display: inline-block; padding: 2px 8px; border-radius: 999px;
       font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border);
@@ -133,7 +190,41 @@ Change Log:
     .badge.active { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.1); }
     .badge.offline { color: var(--bad); border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); }
     .badge.standby { color: var(--muted); }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.81rem; }
+
+    footer {
+      text-align: center; font-size: 0.78rem; color: var(--muted);
+      padding: 8px 4px 16px; margin-top: 4px;
+    }
+    footer a {
+      color: var(--accent); text-decoration: none; font-weight: 600;
+    }
+    footer a:hover { text-decoration: underline; }
+
+    /* Responsive breakpoints */
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); }
+      .value { font-size: 1.18rem; }
+    }
+    @media (max-width: 640px) {
+      body { padding: 14px 10px; }
+      header { align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+      h1 { font-size: 1.18rem; }
+      .header-actions { width: 100%; justify-content: space-between; }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+      .card { padding: 12px; }
+      .value { font-size: 1.08rem; }
+      .chart-wrap { height: 150px; }
+      .chart-meta { font-size: 0.73rem; }
+      .tabs { width: 100%; justify-content: space-between; }
+      .tab-btn { flex: 1; text-align: center; padding: 6px 8px; }
+      table { font-size: 0.81rem; }
+      th, td { padding: 8px 6px; }
+      .info-popover { width: 195px; font-size: 0.72rem; }
+    }
+    @media (max-width: 400px) {
+      .grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -141,7 +232,7 @@ Change Log:
     <header>
       <div class="brand">
         <span class="dot" id="connDot"></span>
-        <h1>vrsc-xproxy <span class="version" id="version">v0.1.0</span></h1>
+        <h1>vrsc-xproxy <span class="version" id="version">v1.1.0</span></h1>
       </div>
       <div class="header-actions">
         <span class="updated" id="lastUpdated">Waiting for data...</span>
@@ -151,28 +242,68 @@ Change Log:
 
     <div class="grid">
       <div class="card">
-        <div class="label">Total Hashrate</div>
+        <div class="label-row">
+          <div class="label">Total Hashrate</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Total Hashrate">?</button>
+            <span class="info-popover align-left">Effective short-term hashrate estimated from accepted shares over the rolling 5-minute window (minimum 120s elapsed to avoid first-share spikes).</span>
+          </span>
+        </div>
         <div class="value" id="hashrate">0.00 KH/s</div>
-        <div class="sub" id="avgSub">Avg: 0.00 KH/s</div>
+        <div class="sub">
+          <span id="avgSub">Avg: 0.00 KH/s</span>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Avg Hashrate">?</button>
+            <span class="info-popover align-left">Session average hashrate: total <b>Accepted Share Diff</b> × <code>2³²</code> ÷ session uptime (frozen at disconnect time for offline workers).</span>
+          </span>
+        </div>
       </div>
+
       <div class="card">
-        <div class="label">Active Pool</div>
+        <div class="label-row">
+          <div class="label">Active Pool</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Current Diff">?</button>
+            <span class="info-popover">Shows the currently connected upstream pool, round-trip latency, and target difficulty (<b>Current Diff</b>) sent via <code>mining.set_target</code> / <code>set_difficulty</code>.</span>
+          </span>
+        </div>
         <div class="value status-row"><span id="pool">-</span></div>
         <div class="sub" id="latencySub">Latency: -</div>
         <div class="sub" id="diffSub">Current Diff: -</div>
       </div>
+
       <div class="card">
-        <div class="label">Shares (A / R / S)</div>
+        <div class="label-row">
+          <div class="label">Shares (A / R / S)</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Shares">?</button>
+            <span class="info-popover">Cumulative share counts since proxy start: <b>A</b> = Accepted, <b>R</b> = Rejected, <b>S</b> = Stale. Accept Rate is <code>A / (A + R + S)</code>.</span>
+          </span>
+        </div>
         <div class="value" id="shares">0 / 0 / 0</div>
         <div class="sub" id="acceptRate">Accept Rate: -</div>
       </div>
+
       <div class="card">
-        <div class="label">Accepted Share Diff</div>
+        <div class="label-row">
+          <div class="label">Accepted Share Diff</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Accepted Diff">?</button>
+            <span class="info-popover align-right">Sum of the pool's assigned target difficulty for every accepted share. Used to calculate session average hashrate without re-hashing on CPU.</span>
+          </span>
+        </div>
         <div class="value" id="acceptedDiff">0.0000</div>
         <div class="sub">Total target diff</div>
       </div>
+
       <div class="card">
-        <div class="label">Workers (Active / Off)</div>
+        <div class="label-row">
+          <div class="label">Workers (Active / Off)</div>
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Workers Count">?</button>
+            <span class="info-popover align-right">Active connected workers vs. retained offline workers (capped at 50 oldest records evicted automatically to bound RAM usage).</span>
+          </span>
+        </div>
         <div class="value" id="workersCount">0 / 0</div>
         <div class="sub" id="uptimeSub">Uptime: 0s</div>
       </div>
@@ -180,7 +311,13 @@ Change Log:
 
     <div class="card section">
       <div class="chart-header">
-        <h2 class="chart-title">Hashrate History</h2>
+        <h2 class="chart-title">
+          Hashrate History
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Hashrate History">?</button>
+            <span class="info-popover align-left">Sampled every 30s into an in-memory ring buffer. Dashed orange line marks the global session average. Hover or tap the chart to inspect exact points.</span>
+          </span>
+        </h2>
         <span class="chart-meta" id="chartMeta">Collecting data...</span>
       </div>
       <div class="chart-wrap" id="chartWrap">
@@ -190,51 +327,103 @@ Change Log:
 
     <div class="card section">
       <div class="section-header">
-        <h2>Workers</h2>
+        <h2 class="section-title">
+          Workers
+          <span class="info-wrap">
+            <button type="button" class="info-btn" aria-label="Info Workers Table">?</button>
+            <span class="info-popover align-left">Shows connected and recently disconnected miners. Reconnecting workers sharing the same <code>(name, IP)</code> merge their cumulative share totals cleanly.</span>
+          </span>
+        </h2>
         <div class="tabs" role="tablist" aria-label="Worker filter">
           <button class="tab-btn active" type="button" data-filter="active" id="tabActive">Active (0)</button>
           <button class="tab-btn" type="button" data-filter="offline" id="tabOffline">Offline (0)</button>
           <button class="tab-btn" type="button" data-filter="all" id="tabAll">All (0)</button>
         </div>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Status</th>
-            <th>Agent</th>
-            <th>Address</th>
-            <th>Hashrate</th>
-            <th>Avg Hashrate</th>
-            <th>Acc / Rej / Stale</th>
-            <th>Acc Diff</th>
-            <th>Prefix</th>
-          </tr>
-        </thead>
-        <tbody id="workersBody">
-          <tr><td colspan="9" style="color:var(--muted)">No active workers</td></tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Status</th>
+              <th>
+                <span class="th-wrap">Uptime / Offline
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Uptime / Offline">?</button>
+                    <span class="info-popover align-left">Elapsed connected time when Active (<code>now - connected_at</code>), or the timestamp when recorded offline (<code>disconnected_at</code>).</span>
+                  </span>
+                </span>
+              </th>
+              <th>Agent</th>
+              <th>Address</th>
+              <th>
+                <span class="th-wrap">Hashrate
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Worker Hashrate">?</button>
+                    <span class="info-popover">Short-term effective hashrate over the rolling 5-minute window (min 120s elapsed). Shows 0 when offline.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Avg Hashrate
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Worker Avg Hashrate">?</button>
+                    <span class="info-popover">Per-worker session average (<code>Acc Diff × 2³² ÷ duration</code>). Frozen at disconnect time for offline workers.</span>
+                  </span>
+                </span>
+              </th>
+              <th>Acc / Rej / Stale</th>
+              <th>
+                <span class="th-wrap">Acc Diff
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Worker Acc Diff">?</button>
+                    <span class="info-popover align-right">Cumulative assigned target difficulty of all accepted shares submitted by this worker.</span>
+                  </span>
+                </span>
+              </th>
+              <th>
+                <span class="th-wrap">Prefix
+                  <span class="info-wrap">
+                    <button type="button" class="info-btn" aria-label="Info Prefix">?</button>
+                    <span class="info-popover align-right">Unique hex <code>extranonce2</code> mux slot prefix prepended to this worker's submits to prevent nonce collisions.</span>
+                  </span>
+                </span>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="workersBody">
+            <tr><td colspan="10" style="color:var(--muted)">No active workers</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="card section">
       <h2 class="section-title-only">Upstream Pools</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Endpoint</th>
-            <th>TLS</th>
-            <th>Status</th>
-            <th>Latency</th>
-            <th>Shares</th>
-            <th>Acc Diff</th>
-            <th>Failovers</th>
-          </tr>
-        </thead>
-        <tbody id="poolsBody"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Endpoint</th>
+              <th>TLS</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th>Shares</th>
+              <th>Acc Diff</th>
+              <th>Failovers</th>
+            </tr>
+          </thead>
+          <tbody id="poolsBody"></tbody>
+        </table>
+      </div>
     </div>
+
+    <footer>
+      &copy; <span id="footerYear">2026</span>
+      <a href="https://github.com/xptruk/vrsc-xproxy" target="_blank" rel="noopener noreferrer">vrsc-xproxy</a>
+      &middot; Created by <strong>Siptruk</strong>
+    </footer>
   </div>
 
   <script>
@@ -253,6 +442,22 @@ Change Log:
       syncThemeLabel();
     };
 
+    document.getElementById('footerYear').textContent = new Date().getFullYear();
+
+    // Tap/click support for inline metric info popovers (works alongside desktop hover)
+    document.querySelectorAll('.info-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wrap = btn.closest('.info-wrap');
+        const wasOpen = wrap.classList.contains('open');
+        document.querySelectorAll('.info-wrap.open').forEach(w => w.classList.remove('open'));
+        if (!wasOpen) wrap.classList.add('open');
+      });
+    });
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.info-wrap.open').forEach(w => w.classList.remove('open'));
+    });
+
     let workerFilter = 'active';
     let cachedWorkers = [];
     let cachedHistory = [];
@@ -269,10 +474,11 @@ Change Log:
     });
 
     function formatUptime(secs) {
-      const d = Math.floor(secs / 86400);
-      const h = Math.floor((secs % 86400) / 3600);
-      const m = Math.floor((secs % 3600) / 60);
-      const s = secs % 60;
+      const safe = Math.max(0, Math.floor(secs || 0));
+      const d = Math.floor(safe / 86400);
+      const h = Math.floor((safe % 86400) / 3600);
+      const m = Math.floor((safe % 3600) / 60);
+      const s = safe % 60;
       if (d > 0) return `${d}d ${h}h ${m}m`;
       if (h > 0) return `${h}h ${m}m ${s}s`;
       if (m > 0) return `${m}m ${s}s`;
@@ -293,6 +499,22 @@ Change Log:
         minute: '2-digit',
         second: '2-digit'
       });
+    }
+
+    function formatDateTimeShort(unixSecs) {
+      if (!unixSecs) return '-';
+      const dt = new Date(unixSecs * 1000);
+      const date = dt.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+      const time = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return `${date} ${time}`;
+    }
+
+    function formatWorkerTime(w) {
+      const nowSecs = Math.floor(Date.now() / 1000);
+      if (w.active) {
+        return w.connected_at ? formatUptime(nowSecs - w.connected_at) : '-';
+      }
+      return w.disconnected_at ? `Off ${formatDateTimeShort(w.disconnected_at)}` : 'Offline';
     }
 
     function formatDiff(val) {
@@ -332,10 +554,11 @@ Change Log:
 
       const wb = document.getElementById('workersBody');
       wb.innerHTML = filtered.length === 0
-        ? `<tr><td colspan="9" style="color:var(--muted)">${emptyLabel}</td></tr>`
+        ? `<tr><td colspan="10" style="color:var(--muted)">${emptyLabel}</td></tr>`
         : filtered.map(w => `<tr class="${w.active ? '' : 'offline'}">
             <td><strong>${w.name}</strong></td>
             <td><span class="badge ${w.active ? 'active' : 'offline'}">${w.active ? 'Active' : 'Offline'}</span></td>
+            <td>${formatWorkerTime(w)}</td>
             <td>${w.agent}</td>
             <td><code>${w.remote_addr}</code></td>
             <td>${formatHashrate(w.hashrate_mh_s)}</td>
@@ -419,9 +642,12 @@ Change Log:
         hoverDot.setAttribute('opacity', '1');
 
         const px = (pt.x / w) * rect.width;
-        const clampedPx = Math.min(rect.width - 70, Math.max(70, px));
-        tooltip.style.left = `${clampedPx + 10}px`;
-        tooltip.innerHTML = `<span>${formatTimeLabel(pt.ts)}</span>${formatHashrate(pt.v)}`;
+        const halfW = Math.max(105, (tooltip.offsetWidth || 210) / 2);
+        const clampedPx = Math.min(rect.width - halfW + 10, Math.max(halfW - 10, px + 10));
+        tooltip.style.left = `${clampedPx}px`;
+        tooltip.innerHTML =
+          `<div class="tt-main"><span class="tt-time">${formatTimeLabel(pt.ts)}</span><span>${formatHashrate(pt.v)}</span></div>` +
+          `<div class="tt-stats">Min: <b>${formatHashrate(dataMin)}</b> · Avg: <b>${formatHashrate(avgVal)}</b> · Max: <b>${formatHashrate(dataMax)}</b></div>`;
         tooltip.classList.add('visible');
       };
 

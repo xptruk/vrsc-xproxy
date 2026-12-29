@@ -3,6 +3,7 @@ Project Name: vrsc-xproxy
 File: CHANGELOG.md
 Author: Siptruk
 Change Log:
+- v1.1.0: Added responsive mobile-friendly dashboard layout, hover/tap metric info tooltips, Min/Avg/Max summary in sparkline tooltip, and per-worker Uptime / Offline timestamp column.
 - v1.0.2: Shortened effective hashrate rolling window from 600s to 300s so short-term hashrate diverges faster from session average.
 - v1.0.1: Added global and per-worker average hashrate (retained for offline workers) and moved Current Diff to the Active Pool card.
 - v1.0.0: Initial public release consolidating core proxy, dashboard, JSON API, and documentation.
@@ -11,6 +12,14 @@ Change Log:
 # Changelog
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
+
+## v1.1.0 - Dashboard UX & Mobile Responsiveness
+
+### Added
+- Responsive mobile-friendly CSS layout (`@media` breakpoints and touch-friendly table scrolling) in `src/web/index.html`.
+- Inline hover/tap metric info tooltips (`?`) explaining **Total Hashrate**, **Avg Hashrate**, **Current Diff**, **Shares (A/R/S)**, **Accepted Share Diff**, and **Hashrate History**.
+- **Min**, **Avg**, and **Max** summary displayed inside the interactive SVG sparkline hover/tap tooltip.
+- **Uptime / Offline** column in the **Workers** table showing active duration (`now - connected_at`) or offline timestamp (`disconnected_at`).
 
 ## v1.0.2 - Shorter Hashrate Rolling Window
 
