@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.0.1: Added global and per-worker average hashrate (retained for offline workers), moved Current Diff to Active Pool card, and added Avg line/label to the sparkline chart.
 - v1.0.0: Initial public release with Light/Dark embedded dashboard, worker filter tabs, auto-scaling hashrate, and interactive SVG sparkline.
 -->
 <html lang="en">
@@ -152,12 +153,13 @@ Change Log:
       <div class="card">
         <div class="label">Total Hashrate</div>
         <div class="value" id="hashrate">0.00 KH/s</div>
-        <div class="sub" id="diffSub">Current Diff: -</div>
+        <div class="sub" id="avgSub">Avg: 0.00 KH/s</div>
       </div>
       <div class="card">
         <div class="label">Active Pool</div>
         <div class="value status-row"><span id="pool">-</span></div>
         <div class="sub" id="latencySub">Latency: -</div>
+        <div class="sub" id="diffSub">Current Diff: -</div>
       </div>
       <div class="card">
         <div class="label">Shares (A / R / S)</div>
@@ -203,13 +205,14 @@ Change Log:
             <th>Agent</th>
             <th>Address</th>
             <th>Hashrate</th>
+            <th>Avg Hashrate</th>
             <th>Acc / Rej / Stale</th>
             <th>Acc Diff</th>
             <th>Prefix</th>
           </tr>
         </thead>
         <tbody id="workersBody">
-          <tr><td colspan="8" style="color:var(--muted)">No active workers</td></tr>
+          <tr><td colspan="9" style="color:var(--muted)">No active workers</td></tr>
         </tbody>
       </table>
     </div>
@@ -253,6 +256,7 @@ Change Log:
     let workerFilter = 'active';
     let cachedWorkers = [];
     let cachedHistory = [];
+    let cachedAvgMh = 0;
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -328,13 +332,14 @@ Change Log:
 
       const wb = document.getElementById('workersBody');
       wb.innerHTML = filtered.length === 0
-        ? `<tr><td colspan="8" style="color:var(--muted)">${emptyLabel}</td></tr>`
+        ? `<tr><td colspan="9" style="color:var(--muted)">${emptyLabel}</td></tr>`
         : filtered.map(w => `<tr class="${w.active ? '' : 'offline'}">
             <td><strong>${w.name}</strong></td>
             <td><span class="badge ${w.active ? 'active' : 'offline'}">${w.active ? 'Active' : 'Offline'}</span></td>
             <td>${w.agent}</td>
             <td><code>${w.remote_addr}</code></td>
             <td>${formatHashrate(w.hashrate_mh_s)}</td>
+            <td>${formatHashrate(w.avg_hashrate_mh_s)}</td>
             <td>${w.accepted} / ${w.rejected} / ${w.stale}</td>
             <td>${formatDiff(w.accepted_diff)}</td>
             <td><code>${w.slot_prefix}</code></td>
@@ -348,7 +353,7 @@ Change Log:
 
       if (cachedHistory.length < 2) {
         const spanText = cachedHistory.length === 1
-          ? `Last 30s · Latest: ${formatHashrate(cachedHistory[0].mh_s)}`
+          ? `Last 30s · Avg: ${formatHashrate(cachedAvgMh)} · Latest: ${formatHashrate(cachedHistory[0].mh_s)}`
           : 'Collecting data...';
         meta.textContent = spanText;
         wrap.innerHTML = '<span class="empty-chart">Collecting hashrate data (updates every 30s)...</span>';
@@ -359,11 +364,12 @@ Change Log:
       const nonZeroValues = values.filter(v => v > 0);
       const dataMin = nonZeroValues.length > 0 ? Math.min(...nonZeroValues) : 0;
       const dataMax = Math.max(...values);
+      const avgVal = Math.max(0, cachedAvgMh || values.reduce((a, b) => a + b, 0) / values.length);
       const spanSecs = Math.max(0, cachedHistory[cachedHistory.length - 1].timestamp - cachedHistory[0].timestamp);
 
-      // Anchor chart baseline at 0 while showing lowest active (non-zero) reading in Min label
+      // Anchor chart baseline at 0 while ensuring the average line stays visible inside the plot
       const plotMin = 0;
-      const plotMax = Math.max(dataMax, 0.0001);
+      const plotMax = Math.max(dataMax, avgVal, 0.0001);
       const range = Math.max(plotMax - plotMin, 0.0001);
 
       const w = 1000;
@@ -378,12 +384,14 @@ Change Log:
 
       const linePoints = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
       const areaPoints = `0,${h} ${linePoints} ${w},${h}`;
+      const avgY = h - pad - ((avgVal - plotMin) / range) * (h - pad * 2);
       const last = coords[coords.length - 1];
 
-      meta.textContent = `Last ${formatDurationShort(spanSecs)} · Min: ${formatHashrate(dataMin)} · Max: ${formatHashrate(dataMax)} · Latest: ${formatHashrate(last.v)}`;
+      meta.textContent = `Last ${formatDurationShort(spanSecs)} · Min: ${formatHashrate(dataMin)} · Avg: ${formatHashrate(avgVal)} · Max: ${formatHashrate(dataMax)} · Latest: ${formatHashrate(last.v)}`;
       wrap.innerHTML = `
         <svg class="sparkline" id="sparkSvg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
           <polygon points="${areaPoints}" fill="var(--accent-soft)" />
+          <line x1="0" y1="${avgY.toFixed(1)}" x2="${w}" y2="${avgY.toFixed(1)}" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" opacity="0.85" />
           <polyline points="${linePoints}" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" />
           <line id="hoverLine" x1="0" y1="0" x2="0" y2="${h}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" opacity="0" />
           <circle id="hoverDot" cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="5" fill="var(--accent)" stroke="var(--card)" stroke-width="2" vector-effect="non-scaling-stroke" opacity="0" />
@@ -438,6 +446,7 @@ Change Log:
 
         document.getElementById('version').textContent = 'v' + st.version;
         document.getElementById('hashrate').textContent = formatHashrate(st.total_hashrate_mh_s);
+        document.getElementById('avgSub').textContent = 'Avg: ' + formatHashrate(st.avg_hashrate_mh_s);
         document.getElementById('diffSub').textContent = 'Current Diff: ' + formatDiff(st.current_difficulty);
 
         const dot = document.getElementById('connDot');
@@ -465,6 +474,7 @@ Change Log:
         document.getElementById('workersCount').textContent = `${st.active_workers} / ${st.inactive_workers}`;
         document.getElementById('uptimeSub').textContent = 'Uptime: ' + formatUptime(st.uptime_secs);
 
+        cachedAvgMh = st.avg_hashrate_mh_s || 0;
         renderSparkline(st.history);
 
         cachedWorkers = workers;

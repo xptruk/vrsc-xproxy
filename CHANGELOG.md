@@ -3,12 +3,26 @@ Project Name: vrsc-xproxy
 File: CHANGELOG.md
 Author: Siptruk
 Change Log:
+- v1.0.1: Added global and per-worker average hashrate (retained for offline workers) and moved Current Diff to the Active Pool card.
 - v1.0.0: Initial public release consolidating core proxy, dashboard, JSON API, and documentation.
 -->
 
 # Changelog
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
+
+## v1.0.1 - Average Hashrate & Dashboard Card Polish
+
+### Added
+- Added `avg_hashrate_mh_s` field (6-decimal MH/s precision) to `/api/status` (`accepted_diff / uptime_secs`) and `/api/workers` in `src/state.rs`.
+- Frozen offline workers' `avg_hashrate_mh_s` duration at `disconnected_at` so their last session average remains visible in the **Offline** and **All** tabs.
+- Displayed global `Avg:` hashrate on the **Total Hashrate** card and added an **Avg Hashrate** column to the **Workers** table in `src/web/index.html`.
+
+### Changed
+- Moved **Current Diff** display from the **Total Hashrate** card to the **Active Pool** card in `src/web/index.html`.
+
+### Verified
+- Verified downstream compatibility with `ccminer` alongside `vaim`.
 
 ## v0.1.6 - Dashboard Sparkline UX Improvements
 

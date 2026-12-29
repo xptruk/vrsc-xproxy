@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.0.1: Added avg_hashrate_mh_s to StatusSnapshot and WorkerSnapshot (locked at disconnected_at for offline workers).
 // - v1.0.0: Initial public release with thread-safe state, worker reconnect deduplication, offline retention cap (50), and 6-decimal MH/s hashrate ring buffer.
 
 use crate::config::PoolConfig;
@@ -13,7 +14,7 @@ use tokio::sync::RwLock;
 
 // Expected hashes per diff-1 share relative to target 0x00000000ffff0000 * 2^192
 const HASHES_PER_DIFF1: f64 = 4_295_032_833.0;
-// Rolling window (seconds) used to estimate worker hashrate
+// Rolling window (seconds) for effective hashrate estimation
 const HASHRATE_WINDOW_SECS: u64 = 600;
 // Minimum elapsed window (seconds) used for smoothing early share spikes
 const MIN_HASHRATE_WINDOW_SECS: u64 = 120;
@@ -41,16 +42,17 @@ fn round_mh_s(val: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-/// Rounds accumulated difficulty to 4 decimal places and normalizes -0.0 to 0.0.
+/// Rounds difficulty to 4 decimal places.
 fn round_diff(val: f64) -> f64 {
-    let rounded = (val * 10_000.0).round() / 10_000.0;
+    let rounded = (val * 10000.0).round() / 10000.0;
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 fn merge_latest_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.max(y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
         (None, None) => None,
     }
 }
@@ -77,6 +79,7 @@ pub struct WorkerSnapshot {
     pub stale: u64,
     pub accepted_diff: f64,
     pub hashrate_mh_s: f64,
+    pub avg_hashrate_mh_s: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +121,21 @@ impl WorkerRecord {
         (diff_sum * HASHES_PER_DIFF1 / elapsed) / 1_000_000.0
     }
 
+    /// Computes average hashrate across the worker's active duration.
+    /// For offline workers, duration is frozen at disconnected_at so the value stays visible.
+    pub fn avg_mh_s(&self) -> f64 {
+        if self.accepted_diff <= 0.0 {
+            return 0.0;
+        }
+        let end_ts = if self.active {
+            now_unix_secs()
+        } else {
+            self.disconnected_at.unwrap_or_else(now_unix_secs)
+        };
+        let elapsed = end_ts.saturating_sub(self.connected_at).max(1) as f64;
+        (self.accepted_diff * HASHES_PER_DIFF1 / elapsed) / 1_000_000.0
+    }
+
     pub fn to_snapshot(&self) -> WorkerSnapshot {
         WorkerSnapshot {
             id: self.id,
@@ -134,6 +152,7 @@ impl WorkerRecord {
             stale: self.stale,
             accepted_diff: round_diff(self.accepted_diff),
             hashrate_mh_s: round_mh_s(self.estimated_mh_s(HASHRATE_WINDOW_SECS)),
+            avg_hashrate_mh_s: round_mh_s(self.avg_mh_s()),
         }
     }
 }
@@ -164,6 +183,7 @@ pub struct StatusSnapshot {
     pub active_workers: usize,
     pub inactive_workers: usize,
     pub total_hashrate_mh_s: f64,
+    pub avg_hashrate_mh_s: f64,
     pub accepted: u64,
     pub rejected: u64,
     pub stale: u64,
@@ -183,7 +203,7 @@ pub struct InnerState {
 }
 
 impl InnerState {
-    fn total_active_mh_s(&self) -> f64 {
+    pub fn total_active_mh_s(&self) -> f64 {
         let sum: f64 = self
             .workers
             .values()
@@ -191,6 +211,25 @@ impl InnerState {
             .map(|w| round_mh_s(w.estimated_mh_s(HASHRATE_WINDOW_SECS)))
             .sum();
         round_mh_s(sum)
+    }
+
+    fn enforce_offline_cap(&mut self) {
+        let mut offline: Vec<(u64, u64)> = self
+            .workers
+            .iter()
+            .filter(|(_, w)| !w.active)
+            .map(|(id, w)| (*id, w.disconnected_at.unwrap_or(w.connected_at)))
+            .collect();
+
+        if offline.len() <= MAX_OFFLINE_WORKERS {
+            return;
+        }
+
+        offline.sort_by_key(|(id, ts)| (*ts, *id));
+        let to_remove = offline.len() - MAX_OFFLINE_WORKERS;
+        for (id, _) in offline.into_iter().take(to_remove) {
+            self.workers.remove(&id);
+        }
     }
 }
 
@@ -234,9 +273,7 @@ impl AppState {
 
     pub async fn set_pool_active(&self, idx: usize, connected: bool, latency_ms: Option<u64>) {
         let mut st = self.inner.write().await;
-        if connected {
-            st.active_pool_idx = Some(idx);
-        }
+        st.active_pool_idx = if connected { Some(idx) } else { st.active_pool_idx };
         for (i, pool) in st.pools.iter_mut().enumerate() {
             if i == idx {
                 pool.active = connected;
@@ -349,8 +386,7 @@ impl AppState {
         }
     }
 
-    /// Marks the worker as inactive instead of removing it so history remains visible,
-    /// while evicting the oldest offline workers beyond MAX_OFFLINE_WORKERS.
+    /// Marks the worker as inactive instead of removing it so history remains visible.
     pub async fn remove_worker(&self, id: u64) {
         let mut st = self.inner.write().await;
         if let Some(w) = st.workers.get_mut(&id) {
@@ -358,22 +394,7 @@ impl AppState {
             w.disconnected_at = Some(now_unix_secs());
             w.recent_shares.clear();
         }
-
-        let mut offline_workers: Vec<(u64, u64)> = st
-            .workers
-            .iter()
-            .filter(|(_, w)| !w.active)
-            .map(|(wid, w)| (*wid, w.disconnected_at.unwrap_or(0)))
-            .collect();
-
-        if offline_workers.len() > MAX_OFFLINE_WORKERS {
-            // Sort oldest disconnected first, breaking ties by lower worker ID
-            offline_workers.sort_by_key(|(wid, disc_at)| (*disc_at, *wid));
-            let excess = offline_workers.len() - MAX_OFFLINE_WORKERS;
-            for (evict_id, _) in offline_workers.into_iter().take(excess) {
-                st.workers.remove(&evict_id);
-            }
-        }
+        st.enforce_offline_cap();
     }
 
     pub async fn record_share(&self, worker_id: u64, accepted: bool, is_stale: bool, latency_ms: u64) {
@@ -433,6 +454,7 @@ impl AppState {
 
     pub async fn status_snapshot(&self) -> StatusSnapshot {
         let st = self.inner.read().await;
+        let uptime_secs = now_unix_secs().saturating_sub(st.started_at);
         let active_pool = st.active_pool_idx.and_then(|i| st.pools.get(i));
         let (accepted, rejected, stale, accepted_diff) =
             st.pools.iter().fold((0, 0, 0, 0.0), |acc, p| {
@@ -445,16 +467,23 @@ impl AppState {
             });
         let active_workers = st.workers.values().filter(|w| w.active).count();
         let inactive_workers = st.workers.len().saturating_sub(active_workers);
+        let total_mh_s = st.total_active_mh_s();
+        let avg_mh_s = if accepted_diff > 0.0 {
+            (accepted_diff * HASHES_PER_DIFF1 / (uptime_secs.max(1) as f64)) / 1_000_000.0
+        } else {
+            0.0
+        };
 
         StatusSnapshot {
             version: env!("CARGO_PKG_VERSION"),
-            uptime_secs: now_unix_secs().saturating_sub(st.started_at),
+            uptime_secs,
             active_pool: active_pool.map(|p| p.name.clone()),
             pool_connected: active_pool.map(|p| p.connected).unwrap_or(false),
             pool_latency_ms: active_pool.and_then(|p| p.latency_ms),
             active_workers,
             inactive_workers,
-            total_hashrate_mh_s: st.total_active_mh_s(),
+            total_hashrate_mh_s: total_mh_s,
+            avg_hashrate_mh_s: round_mh_s(avg_mh_s),
             accepted,
             rejected,
             stale,
