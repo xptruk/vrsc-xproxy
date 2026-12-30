@@ -2,11 +2,12 @@
 // File: src/stratum/upstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.2: Wired VerusHash v2.3 FFI helper (compute_actual_diff) into submit_rx.recv() using cached JobContext (last 20 jobs) and extranonce1, forwarded actual_diff into state.record_share, and added periodic background TCP ping task (every 30s) via state.set_pool_ping.
 // - v1.0.0: Initial public release with TCP/TLS upstream Stratum client (aws_lc_rs), clean idle EOF handling, 256-bit target parsing, and automatic failover.
 
 use crate::config::PoolConfig;
 use crate::state::AppState;
-use crate::stratum::{DownstreamSubmit, SubscribeContext, UpstreamEvent};
+use crate::stratum::{verushash, DownstreamSubmit, SubscribeContext, UpstreamEvent};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use serde_json::{json, Value};
@@ -24,6 +25,9 @@ pub type DownstreamReplyTx = mpsc::Sender<(u64, String)>;
 
 // Standard Bitcoin/Verus diff-1 target: 0x00000000ffff0000 * 2^192
 const DIFF1_TARGET_F64: f64 = 0x0000_0000_ffff_0000_u64 as f64 * 6.277_101_735_386_681_e57;
+const POOL_PING_INTERVAL_SECS: u64 = 30;
+const POOL_PING_TIMEOUT_SECS: u64 = 5;
+const MAX_CACHED_JOBS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisconnectReason {
@@ -31,10 +35,20 @@ enum DisconnectReason {
     Error,
 }
 
+#[derive(Debug, Clone)]
+struct JobContext {
+    version: String,
+    prevhash: String,
+    merkleroot: String,
+    reserved: String,
+    nbits: String,
+}
+
 struct PendingShare {
     worker_id: u64,
     client_req_id: Value,
     sent_at: Instant,
+    actual_diff: Option<f64>,
 }
 
 fn build_tls_connector() -> TlsConnector {
@@ -60,6 +74,38 @@ async fn send_json_line<W: AsyncWriteExt + Unpin>(writer: &mut W, value: &Value)
         .flush()
         .await
         .map_err(|e| format!("Upstream flush error: {}", e))
+}
+
+/// Measures raw TCP 3-way handshake RTT from proxy to an upstream pool without TLS/Stratum overhead.
+async fn tcp_ping_pool(endpoint: &str) -> Option<u64> {
+    let start = Instant::now();
+    match tokio::time::timeout(
+        Duration::from_secs(POOL_PING_TIMEOUT_SECS),
+        TcpStream::connect(endpoint),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => {
+            let ms = start.elapsed().as_millis() as u64;
+            drop(stream);
+            Some(ms)
+        }
+        _ => None,
+    }
+}
+
+/// Periodically measures TCP ping (proxy -> pool) for every configured pool.
+fn spawn_pool_pinger(pools: Vec<PoolConfig>, state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(POOL_PING_INTERVAL_SECS));
+        loop {
+            ticker.tick().await;
+            for (idx, pool) in pools.iter().enumerate() {
+                let ping_ms = tcp_ping_pool(&pool.endpoint()).await;
+                state.set_pool_ping(idx, ping_ms).await;
+            }
+        }
+    });
 }
 
 /// Converts a full 32-byte (64 hex char) big-endian Stratum target into difficulty relative to diff-1.
@@ -111,6 +157,8 @@ pub async fn run_upstream_loop(
     mut submit_rx: mpsc::Receiver<DownstreamSubmit>,
     reply_tx: DownstreamReplyTx,
 ) {
+    spawn_pool_pinger(pools.clone(), state.clone());
+
     let tls_connector = build_tls_connector();
     let mut pool_idx = 0usize;
 
@@ -255,6 +303,7 @@ where
 
     let mut next_upstream_id: u64 = 100;
     let mut pending_shares: HashMap<u64, PendingShare> = HashMap::new();
+    let mut jobs: HashMap<String, JobContext> = HashMap::new();
     let mut line_buf = String::new();
 
     loop {
@@ -310,6 +359,41 @@ where
                                     sub_ctx.write().await.last_set_difficulty = Some(trimmed.to_string());
                                 }
                                 "mining.notify" => {
+                                    if let Some(params) = msg.get("params").and_then(|p| p.as_array()) {
+                                        if params.len() >= 7 {
+                                            if let (
+                                                Some(job_id),
+                                                Some(version),
+                                                Some(prevhash),
+                                                Some(merkleroot),
+                                                Some(reserved),
+                                                Some(nbits),
+                                            ) = (
+                                                params[0].as_str(),
+                                                params[1].as_str(),
+                                                params[2].as_str(),
+                                                params[3].as_str(),
+                                                params[4].as_str(),
+                                                params[6].as_str(),
+                                            ) {
+                                                if jobs.len() >= MAX_CACHED_JOBS {
+                                                    if let Some(first_key) = jobs.keys().next().cloned() {
+                                                        jobs.remove(&first_key);
+                                                    }
+                                                }
+                                                jobs.insert(
+                                                    job_id.to_string(),
+                                                    JobContext {
+                                                        version: version.to_string(),
+                                                        prevhash: prevhash.to_string(),
+                                                        merkleroot: merkleroot.to_string(),
+                                                        reserved: reserved.to_string(),
+                                                        nbits: nbits.to_string(),
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
                                     sub_ctx.write().await.last_notify = Some(trimmed.to_string());
                                 }
                                 other => {
@@ -354,7 +438,15 @@ where
                                     .unwrap_or_default();
                                 let is_stale = !accepted && err_text.contains("stale");
 
-                                state.record_share(pending.worker_id, accepted, is_stale, latency_ms).await;
+                                state
+                                    .record_share(
+                                        pending.worker_id,
+                                        accepted,
+                                        is_stale,
+                                        latency_ms,
+                                        pending.actual_diff,
+                                    )
+                                    .await;
                                 if accepted {
                                     info!("ACCEPTED share from worker #{} ({} ms)", pending.worker_id, latency_ms);
                                 } else {
@@ -396,6 +488,32 @@ where
                     }
                 }
 
+                let actual_diff: Option<f64> = payload
+                    .get("params")
+                    .and_then(|p| p.as_array())
+                    .and_then(|params| {
+                        if params.len() < 5 {
+                            return None;
+                        }
+                        let job_id = params[1].as_str()?;
+                        let ntime = params[2].as_str()?;
+                        let nonce_tail = params[3].as_str()?;
+                        let solution = params[4].as_str()?;
+                        let job = jobs.get(job_id)?;
+                        let ctx = sub_ctx.try_read().ok()?;
+                        verushash::compute_actual_diff(
+                            &job.version,
+                            &job.prevhash,
+                            &job.merkleroot,
+                            &job.reserved,
+                            ntime,
+                            &job.nbits,
+                            &ctx.extranonce1,
+                            nonce_tail,
+                            solution,
+                        )
+                    });
+
                 if let Err(e) = send_json_line(&mut writer, &payload).await {
                     warn!("Failed to forward share to [{}]: {}", pool.name, e);
                     return DisconnectReason::Error;
@@ -406,6 +524,7 @@ where
                         worker_id: submit.worker_id,
                         client_req_id: submit.client_req_id,
                         sent_at: Instant::now(),
+                        actual_diff,
                     },
                 );
             }

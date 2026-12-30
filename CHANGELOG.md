@@ -8,6 +8,31 @@ Author: Siptruk
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
 
+## v1.2.2 - Actual Share Difficulty (VerusHash v2.3), TCP RTT Ping, Dashboard Formatting & Top Shares Panel
+
+### Added
+- Implemented **Actual Share Difficulty** calculation in `src/stratum/verushash.rs` via C FFI (`vrsc_xproxy_hash_v2_3`) with PBaaS merged-mining non-canonical field clearing (`clear_pbaas_non_canonical`) matching `veruscoin/verushash-node`, using `ver_raw | ntime_raw` byte order and **Bitcoin diff-1** scaling (`0x00000000ffff0000...`) consistent with `parse_target_difficulty` in `src/stratum/upstream.rs`.
+- Added offline regression test `test_vector_offline` in `src/stratum/verushash.rs` verified against a live 1347-byte (2694-char) `ACCEPTED` share vector.
+- Added lightweight Linux kernel `TCP_INFO` (`tcpi_rtt`) reader in `src/stratum/downstream.rs` to measure downstream miner-to-proxy TCP RTT (`ping_ms`) without root privileges, raw sockets, extra network packets, or external crate dependencies (safely returns `None` on non-Linux targets).
+- Sampled worker `ping_ms` on connect, every 10 seconds (`WORKER_PING_INTERVAL_SECS`), and on every `mining.submit`, storing the latest value via `state.set_worker_ping(worker_id, ping_ms)`.
+- Displayed **Ping** (`pool_ping_ms`) alongside **Latency** (`pool_latency_ms`) on the **Active Pool** card, added a **Ping** column (`ping_ms`) to the **Upstream Pools** table, and displayed per-worker **Ping** (`ping_ms`) under **Agent / Address** in the **Workers** table in `src/web/index.html`.
+- Updated inline info tooltips (`?`) for **Active Pool** and **Agent / Address** to document TCP RTT **Ping** from Linux kernel `TCP_INFO`.
+- Shortened **Network Diff** display (`K` / `M` / `G` / `T`) with the exact full value shown in the **Network (VRSC)** info tooltip in `src/web/index.html`.
+- Replaced **Avg Interval** with integer **Avg Share/min** (global on the **Shares (A / R / S)** card and per worker in the **Workers** table).
+- Added **Actual Share Diff** (`actual_accepted_diff`) on the **Accepted Share Diff** card and per worker row.
+- Added side-by-side **Top 5 Actual Shares** panel (`top_shares[]`) next to **Hashrate History** in `src/web/index.html`.
+
+### Changed
+- Standardized global `en-US` number formatting (comma thousands separator, dot decimal) across dashboard KPIs, tables, and tooltips.
+- Merged **Uptime / Offline** timestamp into the **Status** column in the **Workers** table.
+- Stacked per-worker **A / R / S**, **Accept Rate**, and **Avg Share/min** under **Shares (A / R / S)**, and renamed **Acc Diff** to **Accepted Share** (`Target` / `Actual`).
+- Updated the API documentation link in `README.md` / project references to point to `docs/API.md`.
+- Removed one-shot `VECTOR` debug logging from `src/stratum/verushash.rs` after verifying the offline test vector.
+
+### Verified
+- Verified `test_vector_offline` passes with `intermediate=516c6cbf25270e26` and `actual_diff = 0.07768789` (exceeding `sg.vipor.net:5140` target `0.00830065`).
+- Verified live `TCP_INFO` ping readings render correctly across the dashboard on Linux.
+
 ## v1.2.1 - Dashboard Tooltip & Layout Polish
 
 ### Added

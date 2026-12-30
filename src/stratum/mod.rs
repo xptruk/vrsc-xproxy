@@ -2,11 +2,13 @@
 // File: src/stratum/mod.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.2: Exposed the verushash submodule for VerusHash v2.3 actual share difficulty calculation.
 // - v1.0.0: Initial public release with shared Stratum event/submit structs and WALLET.worker parser.
 
 pub mod downstream;
 pub mod mux;
 pub mod upstream;
+pub mod verushash;
 
 use serde_json::Value;
 

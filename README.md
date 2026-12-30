@@ -3,6 +3,7 @@ Project Name: vrsc-xproxy
 File: README.md
 Author: Siptruk
 Change Log:
+- v1.2.2: Updated feature list for Linux TCP_INFO ping_ms, global en-US formatting, shortened Network Diff, Avg Share/min, Actual Share Diff (VerusHash v2.3 FFI with PBaaS clearing and Bitcoin diff-1 scaling), merged Status/Uptime-Offline and Accepted Share (Target/Actual) columns, and Top 5 Actual Shares panel.
 - v1.2.1: Updated feature list to cover VRSC network card, Avg Interval, responsive dashboard with floating tooltips, merged Workers columns, Upstream Pools tooltips, added link to JSON API documentation, and added GitHub/license/Rust badges.
 - v1.0.0: Initial public release with project overview, quick start guide, and standardized documentation index.
 -->
@@ -14,15 +15,17 @@ Change Log:
 ![Rust](https://img.shields.io/badge/Rust-Edition%202021-orange?style=flat-square&logo=rust)
 ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey?style=flat-square&logo=linux)
 
-A lightweight, single-binary open-source Stratum proxy for **Verus Coin (VRSC)** written in Rust (`tokio` + `axum` + `rustls`), featuring `extranonce2` worker multiplexing, automatic pool failover, an embedded Light/Dark web dashboard, and JSON endpoints for Telegram bot monitoring.
+A lightweight, single-binary open-source Stratum proxy for **Verus Coin (VRSC)** written in Rust (`tokio` + `axum` + `rustls`), featuring `extranonce2` worker multiplexing, automatic pool failover, an embedded Light/Dark web dashboard, VerusHash v2.3 actual share difficulty reporting, and JSON endpoints for Telegram bot monitoring.
 
 ## Key Features
 
 - **Verus / Equihash Stratum Compatibility:** Correctly handles Verus `mining.submit` parameter ordering (`[worker, job_id, ntime, nonce_tail, solution]`) and normalizes `mining.subscribe`, `set_target` (full 256-bit big-endian), `set_difficulty`, and `WALLET.worker` names.
 - **TCP & TLS Upstream with Resilient Failover:** Connects to Verus pools over plain TCP or TLS (`rustls` with `aws_lc_rs` provider), treats idle TLS `UnexpectedEof` as a clean reconnect to the same pool, and fails over automatically across ordered `[[pools]]` entries on errors.
 - **Extranonce2 Multiplexer (`mux`):** Carves configurable prefix bytes from upstream `extranonce2` so multiple workers share one upstream connection without nonce collisions.
-- **Global VRSC Network Card & Share Metrics:** Displays cached VRSC network hashrate, difficulty, and block height alongside session average hashrate (`avg_hashrate_mh_s`) and average share submission interval (`Avg Interval`, global and per-worker).
-- **Embedded Responsive Web Dashboard:** Static mobile-friendly Light/Dark UI compiled into the binary (`include_str!`), featuring an interactive SVG hashrate sparkline (with an **Avg** dashed line and **Min / Avg / Max** hover/tap tooltip), **Active / Offline / All** worker filter tabs, merged **Agent / Address** and **Hashrate / Avg Hash** columns, conditional vertical scrollbar (`>= 3` workers), auto-scaling hashrate units (`KH/s`, `MH/s`, `GH/s`, `TH/s`), acceptance rate, accepted share difficulty, and floating metric info tooltips across cards, **Workers**, and **Upstream Pools**.
+- **Actual Share Difficulty (VerusHash v2.3):** Computes actual share difficulty via C FFI (`src/stratum/verushash.rs`) with PBaaS merged-mining non-canonical field clearing, scaled to Bitcoin diff-1 (`0x00000000ffff0000...`) to match pool target difficulty. Displays **Target / Actual** difficulty per worker, on the **Accepted Share Diff** card, and in the **Top 5 Actual Shares** panel.
+- **Linux TCP RTT Ping (`TCP_INFO`):** Measures lightweight TCP round-trip time (`ping_ms`) directly from the Linux kernel without root privileges or raw sockets for the **Active Pool** card, **Upstream Pools** table, and per-worker rows (safely returns `null` on non-Linux systems).
+- **Global VRSC Network Card & Share Metrics:** Displays cached VRSC network hashrate, shortened difficulty (`K / M / G / T`, with exact value in the `?` tooltip), and block height alongside session average hashrate (`avg_hashrate_mh_s`) and average share rate (**Avg Share/min**, global and per-worker).
+- **Embedded Responsive Web Dashboard:** Static mobile-friendly Light/Dark UI compiled into the binary (`include_str!`) with global `en-US` number formatting, an interactive SVG hashrate sparkline (with an **Avg** dashed line and **Min / Avg / Max** hover/tap tooltip), a side-by-side **Top 5 Actual Shares** panel, **Active / Offline / All** worker filter tabs, merged **Status / Uptime-Offline**, **Agent / Address + Ping**, **Hashrate / Avg Hash**, **Shares + Accept Rate + Avg Share/min**, and **Accepted Share (Target / Actual)** columns, conditional vertical scrollbar (`>= 3` workers), auto-scaling hashrate units (`KH/s`, `MH/s`, `GH/s`, `TH/s`), and floating metric info tooltips across cards, **Workers**, and **Upstream Pools**.
 - **Smart Worker Tracking:** Retains up to 50 offline workers (`MAX_OFFLINE_WORKERS = 50`), deduplicates reconnecting offline workers by `(name, IP)` while resetting per-session share rate windows so hashrate starts clean without spikes, and freezes offline workers' session averages at `disconnected_at`.
 - **JSON Monitoring API:** Exposes `/api/status`, `/api/workers`, and `/api/pools` for easy integration with external bots (e.g., Telegram).
 - **Low-Resource Footprint:** In-memory ring buffer for hashrate history and compact release profile tuned for modest hardware.
@@ -39,8 +42,21 @@ cargo build --release
 /tmp/rust-target/release/vrsc-xproxy config.toml
 ```
 
-- **Downstream Stratum:** `stratum+tcp://127.0.0.1:3333`
-- **Web Dashboard:** `[http://127.0.0.1:8080](http://127.0.0.1:8080)`
+### Connecting Miners & Opening the Dashboard
+
+By default, `vrsc-xproxy` binds to `0.0.0.0:3333` (Stratum) and `0.0.0.0:8080` (Dashboard/API), which means it is ready to accept connections from other devices—not just the same PC.
+
+| Setup Scenario | Miner Pool URL (`stratum+tcp://`) | Web Dashboard URL |
+| --- | --- | --- |
+| **Remote / Public Server (VPS)** *(recommended for multi-rig)* | `stratum+tcp://<PUBLIC_IP>:3333` | `http://<PUBLIC_IP>:8080` |
+| **Local Network (LAN / Home Wi-Fi)** | `stratum+tcp://<SERVER_LAN_IP>:3333` | `http://<SERVER_LAN_IP>:8080` |
+| **Same PC (Local Only)** | `stratum+tcp://127.0.0.1:3333` | `[http://127.0.0.1:8080](http://127.0.0.1:8080)` |
+
+> **Important for VPS / Remote Use:**
+> - Your proxy server must have a **public IP address** (or a domain pointing to it) so external miners can reach port `3333` and you can view the dashboard on port `8080`.
+> - Make sure your firewall / cloud security group allows incoming **TCP port `3333`** (for miners) and **TCP port `8080`** (for the dashboard & JSON API).
+> - If you run the proxy on a home PC behind a router and want miners from outside your home network to connect, you will need **port forwarding** on your router (or a VPN/tunnel such as Tailscale/ZeroTier).
+> - In your miner config, set the user as `YOUR_VRSC_WALLET.worker_name` (or just `worker_name` if your pool/config handles the wallet on the proxy side) and password `x`.
 
 ## Run as a systemd Service (Linux)
 
@@ -64,7 +80,7 @@ journalctl -u vrsc-xproxy -f
 
 ## Documentation
 
-- [JSON API Reference](docs/04_API.md)
+- [JSON API Reference](docs/API.md)
 - [Changelog](CHANGELOG.md)
 
 ## License

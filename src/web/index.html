@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.2.2: Global en-US number formatting, shortened Network Diff (K/M/G/T) with full value in tooltip, replaced Avg Interval with integer Avg Share/min (global and per-worker), added Actual Share Diff placeholder, merged Uptime/Offline into Status column, stacked per-worker A/R/S + Accept Rate + Avg Share/min, renamed Acc Diff to Accepted Share (Target/Actual), added side-by-side Top 5 Actual Shares panel next to Hashrate History, added ping (TCP RTT) display to the Active Pool card (pool_ping_ms), Upstream Pools table (ping_ms), and Workers table under Agent / Address (ping_ms).
 - v1.2.1: Restored full Workers table tooltips, merged Agent/Address and Hashrate/Avg Hash columns, added Upstream Pools table tooltips, removed Updated timestamp from Network (VRSC) card, and kept floating tooltip portal with conditional transparent scrollbar (3+ workers).
 - v1.2.0: Added global VRSC Network card (hashrate, difficulty, block height) and average share interval display.
 - v1.1.0: Added responsive mobile-friendly layout, hover/tap metric info tooltips, Min/Avg/Max summary in sparkline tooltip, per-worker Uptime / Offline timestamp column, and GitHub copyright footer.
@@ -74,6 +75,12 @@ Change Log:
       display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 12px; margin-bottom: 16px;
     }
+    .two-col {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
       padding: 14px 16px; box-shadow: var(--shadow);
@@ -117,7 +124,7 @@ Change Log:
       display: none;
     }
     #floatingTooltip {
-      position: fixed; top: 0; left: 0; width: 240px; max-width: calc(100vw - 24px);
+      position: fixed; top: 0; left: 0; width: 245px; max-width: calc(100vw - 24px);
       background: var(--card); color: var(--text);
       border: 1px solid var(--border); border-radius: 8px;
       padding: 8px 10px; font-size: 0.74rem; font-weight: 400;
@@ -138,7 +145,7 @@ Change Log:
     .chart-title, .section-title { font-size: 0.95rem; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 6px; }
     .chart-meta { font-size: 0.78rem; color: var(--muted); }
     .chart-wrap {
-      position: relative; width: 100%; height: 165px; background: var(--card-subtle);
+      position: relative; width: 100%; height: 175px; background: var(--card-subtle);
       border: 1px solid var(--border); border-radius: 8px; padding: 10px;
       display: flex; align-items: center; justify-content: center;
       touch-action: none;
@@ -185,26 +192,14 @@ Change Log:
       scrollbar-color: var(--scroll-thumb) transparent;
     }
     .table-wrap.scrollable {
-      max-height: 230px;
+      max-height: 250px;
       overflow-y: auto;
     }
-    .table-wrap::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    .table-wrap::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    .table-wrap::-webkit-scrollbar-thumb {
-      background: var(--scroll-thumb);
-      border-radius: 999px;
-    }
-    .table-wrap::-webkit-scrollbar-thumb:hover {
-      background: var(--scroll-thumb-hover);
-    }
-    .table-wrap::-webkit-scrollbar-corner {
-      background: transparent;
-    }
+    .table-wrap::-webkit-scrollbar { width: 6px; height: 6px; }
+    .table-wrap::-webkit-scrollbar-track { background: transparent; }
+    .table-wrap::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
+    .table-wrap::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
+    .table-wrap::-webkit-scrollbar-corner { background: transparent; }
 
     h2 { font-size: 0.95rem; font-weight: 600; margin: 0; }
     .section-title-only { margin-bottom: 10px; display: flex; align-items: center; gap: 6px; }
@@ -223,12 +218,13 @@ Change Log:
     tbody tr:last-child td { border-bottom: none; }
     tr.offline { opacity: 0.68; }
     .badge {
-      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      display: inline-block; width: fit-content; padding: 2px 8px; border-radius: 999px;
       font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border);
     }
     .badge.active { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.1); }
     .badge.offline { color: var(--bad); border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); }
     .badge.standby { color: var(--muted); }
+    .badge.block { color: var(--warn); border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); margin-left: 4px; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79rem; }
 
     footer {
@@ -241,6 +237,9 @@ Change Log:
     footer a:hover { text-decoration: underline; }
 
     /* Responsive breakpoints */
+    @media (max-width: 960px) {
+      .two-col { grid-template-columns: 1fr; }
+    }
     @media (max-width: 900px) {
       .grid { grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); }
       .value { font-size: 1.18rem; }
@@ -271,7 +270,7 @@ Change Log:
     <header>
       <div class="brand">
         <span class="dot" id="connDot"></span>
-        <h1>vrsc-xproxy <span class="version" id="version">v1.2.1</span></h1>
+        <h1>vrsc-xproxy <span class="version" id="version">v1.2.3</span></h1>
       </div>
       <div class="header-actions">
         <span class="updated" id="lastUpdated">Waiting for data...</span>
@@ -303,11 +302,11 @@ Change Log:
           <div class="label">Active Pool</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Active Pool">?</button>
-            <span class="info-popover">Currently connected upstream pool, round-trip latency, and target difficulty (<b>Current Diff</b>) sent via <code>mining.set_target</code> / <code>set_difficulty</code>.</span>
+            <span class="info-popover">Currently connected upstream pool, share round-trip <b>Latency</b>, TCP RTT <b>Ping</b> (from kernel <code>TCP_INFO</code> on Linux), and target difficulty (<b>Current Diff</b>) sent via <code>mining.set_target</code> / <code>set_difficulty</code>.</span>
           </span>
         </div>
         <div class="value status-row"><span id="pool">-</span></div>
-        <div class="sub" id="latencySub">Latency: -</div>
+        <div class="sub" id="latencySub">Latency: - &middot; Ping: -</div>
         <div class="sub" id="diffSub">Current Diff: -</div>
       </div>
 
@@ -316,7 +315,7 @@ Change Log:
           <div class="label">Network (VRSC)</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Network VRSC">?</button>
-            <span class="info-popover">Global VRSC network hashrate, difficulty, and current block height cached from the external API URLs configured in <code>[network]</code>.</span>
+            <span class="info-popover" id="netInfoPopover">Global VRSC network hashrate, difficulty, and current block height cached from the external API URLs configured in <code>[network]</code>.</span>
           </span>
         </div>
         <div class="value" id="netHashrate">-</div>
@@ -335,10 +334,10 @@ Change Log:
         <div class="value" id="shares">0 / 0 / 0</div>
         <div class="sub" id="acceptRate">Accept Rate: -</div>
         <div class="sub">
-          <span id="avgIntervalSub">Avg Interval: -</span>
+          <span id="avgShareMinSub">Avg Share/min: 0</span>
           <span class="info-wrap">
-            <button type="button" class="info-btn" aria-label="Info Avg Share Interval">?</button>
-            <span class="info-popover">Average time between accepted shares across all miners (<code>uptime_secs ÷ accepted</code>).</span>
+            <button type="button" class="info-btn" aria-label="Info Avg Share per Minute">?</button>
+            <span class="info-popover">Average number of accepted shares submitted per minute across all miners (<code>accepted ÷ uptime_minutes</code>, rounded to nearest integer).</span>
           </span>
         </div>
       </div>
@@ -348,11 +347,11 @@ Change Log:
           <div class="label">Accepted Share Diff</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Accepted Diff">?</button>
-            <span class="info-popover">Sum of the pool's assigned target difficulty for every accepted share. Used to calculate session average hashrate without re-hashing on CPU.</span>
+            <span class="info-popover"><b>Accepted Share Diff</b> is the total target difficulty assigned by the pool for all accepted shares. <b>Actual Share Diff</b> is the total actual share difficulty achieved by all workers (available when CPU actual-diff verification is enabled).</span>
           </span>
         </div>
         <div class="value" id="acceptedDiff">0.0000</div>
-        <div class="sub">Total target diff</div>
+        <div class="sub" id="actualDiffSub">Actual: -</div>
       </div>
 
       <div class="card">
@@ -368,19 +367,48 @@ Change Log:
       </div>
     </div>
 
-    <div class="card section">
-      <div class="chart-header">
-        <h2 class="chart-title">
-          Hashrate History
-          <span class="info-wrap">
-            <button type="button" class="info-btn" aria-label="Info Hashrate History">?</button>
-            <span class="info-popover">Sampled every 30s into an in-memory ring buffer. Dashed orange line marks the global session average. Hover or tap the chart to inspect exact points.</span>
-          </span>
-        </h2>
-        <span class="chart-meta" id="chartMeta">Collecting data...</span>
+    <div class="two-col">
+      <div class="card">
+        <div class="chart-header">
+          <h2 class="chart-title">
+            Hashrate History
+            <span class="info-wrap">
+              <button type="button" class="info-btn" aria-label="Info Hashrate History">?</button>
+              <span class="info-popover">Sampled every 30s into an in-memory ring buffer. Dashed orange line marks the global session average. Hover or tap the chart to inspect exact points.</span>
+            </span>
+          </h2>
+          <span class="chart-meta" id="chartMeta">Collecting data...</span>
+        </div>
+        <div class="chart-wrap" id="chartWrap">
+          <span class="empty-chart">Collecting hashrate data (updates every 30s)...</span>
+        </div>
       </div>
-      <div class="chart-wrap" id="chartWrap">
-        <span class="empty-chart">Collecting hashrate data (updates every 30s)...</span>
+
+      <div class="card">
+        <div class="chart-header">
+          <h2 class="chart-title">
+            Top 5 Actual Shares
+            <span class="info-wrap">
+              <button type="button" class="info-btn" aria-label="Info Top 5 Actual Shares">?</button>
+              <span class="info-popover">Highest actual share difficulties achieved across all workers, in the same difficulty scale as <b>Network Diff</b>. Populated when Actual Share Difficulty is enabled (v2.0+ backlog).</span>
+            </span>
+          </h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Worker</th>
+                <th>Actual Diff</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="topSharesBody">
+              <tr><td colspan="4" style="color:var(--muted)">Waiting for Actual Share Diff data</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -404,12 +432,11 @@ Change Log:
           <thead>
             <tr>
               <th>Name</th>
-              <th>Status</th>
               <th>
-                <span class="th-wrap">Uptime / Offline
+                <span class="th-wrap">Status
                   <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Uptime / Offline">?</button>
-                    <span class="info-popover">Elapsed connected time when Active (<code>now - connected_at</code>), or the timestamp when recorded offline (<code>disconnected_at</code>).</span>
+                    <button type="button" class="info-btn" aria-label="Info Status">?</button>
+                    <span class="info-popover">Top: Active or Offline state. Bottom: elapsed connected uptime when Active, or the last offline timestamp when disconnected.</span>
                   </span>
                 </span>
               </th>
@@ -417,7 +444,7 @@ Change Log:
                 <span class="th-wrap">Agent / Address
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Agent / Address">?</button>
-                    <span class="info-popover">Top: miner software user-agent string sent on <code>mining.subscribe</code>. Bottom: downstream client IP and TCP port.</span>
+                    <span class="info-popover">Top: miner software user-agent string sent on <code>mining.subscribe</code>. Middle: downstream client IP and TCP port. Bottom: TCP RTT <b>Ping</b> from Linux kernel <code>TCP_INFO</code>.</span>
                   </span>
                 </span>
               </th>
@@ -430,26 +457,18 @@ Change Log:
                 </span>
               </th>
               <th>
-                <span class="th-wrap">Acc / Rej / Stale
+                <span class="th-wrap">Shares (A / R / S)
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Worker Shares">?</button>
-                    <span class="info-popover">Cumulative shares submitted by this worker: Accepted / Rejected / Stale.</span>
+                    <span class="info-popover">Cumulative shares submitted by this worker: Accepted / Rejected / Stale, Accept Rate %, and average accepted shares per minute (frozen when offline).</span>
                   </span>
                 </span>
               </th>
               <th>
-                <span class="th-wrap">Avg Interval
+                <span class="th-wrap">Accepted Share
                   <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Worker Avg Interval">?</button>
-                    <span class="info-popover">Average time between accepted shares for this worker (<code>duration ÷ accepted</code>). Frozen when offline.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Acc Diff
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Worker Acc Diff">?</button>
-                    <span class="info-popover">Cumulative assigned target difficulty of all accepted shares submitted by this worker.</span>
+                    <button type="button" class="info-btn" aria-label="Info Worker Accepted Share">?</button>
+                    <span class="info-popover">Top: total pool target difficulty of accepted shares. Bottom: total actual share difficulty achieved by this worker.</span>
                   </span>
                 </span>
               </th>
@@ -464,7 +483,7 @@ Change Log:
             </tr>
           </thead>
           <tbody id="workersBody">
-            <tr><td colspan="9" style="color:var(--muted)">No active workers</td></tr>
+            <tr><td colspan="7" style="color:var(--muted)">No active workers</td></tr>
           </tbody>
         </table>
       </div>
@@ -483,62 +502,14 @@ Change Log:
           <thead>
             <tr>
               <th>Name</th>
-              <th>
-                <span class="th-wrap">Endpoint
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Endpoint">?</button>
-                    <span class="info-popover">Configured upstream pool <code>host:port</code> address.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">TLS
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool TLS">?</button>
-                    <span class="info-popover">Indicates whether the upstream Stratum connection uses encrypted TLS/SSL (<code>rustls</code>).</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Status
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Status">?</button>
-                    <span class="info-popover"><b>Active</b> means this pool is currently receiving shares; <b>Standby</b> means ready for failover.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Latency
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Latency">?</button>
-                    <span class="info-popover">Last measured round-trip time (in ms) between submitting a share and receiving the pool's response.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Shares
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Shares">?</button>
-                    <span class="info-popover">Total Accepted / Rejected / Stale shares sent to this pool.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Acc Diff
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Acc Diff">?</button>
-                    <span class="info-popover">Cumulative target difficulty of accepted shares credited by this pool.</span>
-                  </span>
-                </span>
-              </th>
-              <th>
-                <span class="th-wrap">Failovers
-                  <span class="info-wrap">
-                    <button type="button" class="info-btn" aria-label="Info Pool Failovers">?</button>
-                    <span class="info-popover">Number of times this pool disconnected or dropped and triggered failover recovery.</span>
-                  </span>
-                </span>
-              </th>
+              <th>Endpoint</th>
+              <th>TLS</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th>Ping</th>
+              <th>Shares</th>
+              <th>Acc Diff</th>
+              <th>Failovers</th>
             </tr>
           </thead>
           <tbody id="poolsBody"></tbody>
@@ -582,7 +553,7 @@ Change Log:
       floatingTip.classList.add('visible');
 
       const rect = btn.getBoundingClientRect();
-      const tipW = floatingTip.offsetWidth || 240;
+      const tipW = floatingTip.offsetWidth || 245;
       const tipH = floatingTip.offsetHeight || 60;
       const pad = 12;
 
@@ -673,19 +644,9 @@ Change Log:
       return `${m}m`;
     }
 
-    function formatInterval(secs) {
-      if (secs == null || isNaN(secs) || secs <= 0) return '-';
-      const rounded = Math.round(secs);
-      if (rounded < 60) return `${secs.toFixed(1)}s`;
-      const h = Math.floor(rounded / 3600);
-      const m = Math.floor((rounded % 3600) / 60);
-      const s = rounded % 60;
-      if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
-      return s > 0 ? `${m}m ${s}s` : `${m}m`;
-    }
-
     function formatTimeLabel(unixSecs) {
-      return new Date(unixSecs * 1000).toLocaleTimeString([], {
+      return new Date(unixSecs * 1000).toLocaleTimeString('en-US', {
+        hour12: false,
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit'
@@ -695,8 +656,8 @@ Change Log:
     function formatDateTimeShort(unixSecs) {
       if (!unixSecs) return '-';
       const dt = new Date(unixSecs * 1000);
-      const date = dt.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
-      const time = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const date = dt.toLocaleDateString('en-US', { day: '2-digit', month: '2-digit' });
+      const time = dt.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
       return `${date} ${time}`;
     }
 
@@ -708,10 +669,33 @@ Change Log:
       return w.disconnected_at ? `Off ${formatDateTimeShort(w.disconnected_at)}` : 'Offline';
     }
 
+    // Shortened global format for large network difficulty (K / M / G / T)
+    function formatShortDiff(val) {
+      if (val == null || isNaN(val) || val <= 0) return '-';
+      if (val >= 1e12) return `${(val / 1e12).toFixed(2)}T`;
+      if (val >= 1e9) return `${(val / 1e9).toFixed(2)}G`;
+      if (val >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
+      if (val >= 1e3) return `${(val / 1e3).toFixed(2)}K`;
+      return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    }
+
+    // Global locale (en-US): comma thousands, dot decimal
     function formatDiff(val) {
       if (val == null || isNaN(val)) return '0.0000';
-      if (val >= 1000) return val.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      if (val >= 1000) return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
       return val.toFixed(4);
+    }
+
+    // Full global number format for tooltips
+    function formatFullGlobal(val, maxDec = 2) {
+      if (val == null || isNaN(val)) return '-';
+      return val.toLocaleString('en-US', { maximumFractionDigits: maxDec });
+    }
+
+    // Integer format for accepted shares per minute (e.g. 0, 1, 3, 5)
+    function formatShareRate(val) {
+      if (val == null || isNaN(val)) return '0';
+      return Math.round(Number(val)).toLocaleString('en-US');
     }
 
     // Auto-scales API hashrate (always in MH/s) to KH/s, MH/s, GH/s, or TH/s.
@@ -721,6 +705,24 @@ Change Log:
       if (mh >= 1e3) return `${(mh / 1e3).toFixed(2)} GH/s`;
       if (mh >= 1) return `${mh.toFixed(2)} MH/s`;
       return `${(mh * 1000).toFixed(2)} KH/s`;
+    }
+
+    function formatPing(ms) {
+      return ms != null && !isNaN(ms) ? `${ms} ms` : '-';
+    }
+
+    function renderTopShares(list) {
+      const tb = document.getElementById('topSharesBody');
+      if (!list || list.length === 0) {
+        tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">Waiting for Actual Share Diff data</td></tr>';
+        return;
+      }
+      tb.innerHTML = list.slice(0, 5).map((item, idx) => `<tr>
+        <td><strong>#${idx + 1}</strong></td>
+        <td>${item.worker_name}${item.is_block_found ? '<span class="badge block">BLOCK!</span>' : ''}</td>
+        <td><code>${formatDiff(item.actual_diff)}</code></td>
+        <td class="cell-sub">${formatDateTimeShort(item.timestamp)}</td>
+      </tr>`).join('');
     }
 
     function renderWorkers(workers) {
@@ -748,28 +750,50 @@ Change Log:
 
       const wb = document.getElementById('workersBody');
       wb.innerHTML = filtered.length === 0
-        ? `<tr><td colspan="9" style="color:var(--muted)">${emptyLabel}</td></tr>`
-        : filtered.map(w => `<tr class="${w.active ? '' : 'offline'}">
-            <td><strong>${w.name}</strong></td>
-            <td><span class="badge ${w.active ? 'active' : 'offline'}">${w.active ? 'Active' : 'Offline'}</span></td>
-            <td>${formatWorkerTime(w)}</td>
-            <td>
-              <div class="cell-stack">
-                <span>${w.agent}</span>
-                <code class="cell-sub">${w.remote_addr}</code>
-              </div>
-            </td>
-            <td>
-              <div class="cell-stack">
-                <span>${formatHashrate(w.hashrate_mh_s)}</span>
-                <span class="cell-sub">Avg: ${formatHashrate(w.avg_hashrate_mh_s)}</span>
-              </div>
-            </td>
-            <td>${w.accepted} / ${w.rejected} / ${w.stale}</td>
-            <td>${formatInterval(w.avg_share_interval_secs)}</td>
-            <td>${formatDiff(w.accepted_diff)}</td>
-            <td><code>${w.slot_prefix}</code></td>
-          </tr>`).join('');
+        ? `<tr><td colspan="7" style="color:var(--muted)">${emptyLabel}</td></tr>`
+        : filtered.map(w => {
+            const totalW = w.accepted + w.rejected + w.stale;
+            const rateText = totalW > 0 ? `${((w.accepted / totalW) * 100).toFixed(1)}%` : '-';
+            const rateClass = totalW === 0 ? '' : ((w.accepted / totalW) * 100 >= 98 ? 'ok' : (w.accepted / totalW) * 100 >= 90 ? 'warn' : 'bad');
+            const actualText = w.actual_accepted_diff > 0 ? formatDiff(w.actual_accepted_diff) : '-';
+            const pingText = w.active ? formatPing(w.ping_ms) : '-';
+            return `<tr class="${w.active ? '' : 'offline'}">
+              <td><strong>${w.name}</strong></td>
+              <td>
+                <div class="cell-stack">
+                  <span class="badge ${w.active ? 'active' : 'offline'}">${w.active ? 'Active' : 'Offline'}</span>
+                  <span class="cell-sub">${formatWorkerTime(w)}</span>
+                </div>
+              </td>
+              <td>
+                <div class="cell-stack">
+                  <span>${w.agent}</span>
+                  <code class="cell-sub">${w.remote_addr}</code>
+                  <span class="cell-sub">Ping: ${pingText}</span>
+                </div>
+              </td>
+              <td>
+                <div class="cell-stack">
+                  <span>${formatHashrate(w.hashrate_mh_s)}</span>
+                  <span class="cell-sub">Avg: ${formatHashrate(w.avg_hashrate_mh_s)}</span>
+                </div>
+              </td>
+              <td>
+                <div class="cell-stack">
+                  <span>${w.accepted} / ${w.rejected} / ${w.stale}</span>
+                  <span class="cell-sub ${rateClass}">Accept Rate: ${rateText}</span>
+                  <span class="cell-sub">Avg Share/min: ${formatShareRate(w.avg_shares_per_min)}</span>
+                </div>
+              </td>
+              <td>
+                <div class="cell-stack">
+                  <span>Target: ${formatDiff(w.accepted_diff)}</span>
+                  <span class="cell-sub">Actual: ${actualText}</span>
+                </div>
+              </td>
+              <td><code>${w.slot_prefix}</code></td>
+            </tr>`;
+          }).join('');
     }
 
     function renderSparkline(history) {
@@ -885,12 +909,16 @@ Change Log:
         poolEl.textContent = st.active_pool || 'Disconnected';
         poolEl.className = st.pool_connected ? 'ok' : 'bad';
         document.getElementById('latencySub').textContent =
-          'Latency: ' + (st.pool_latency_ms != null ? st.pool_latency_ms + ' ms' : '-');
+          `Latency: ${formatPing(st.pool_latency_ms)} · Ping: ${formatPing(st.pool_ping_ms)}`;
 
         document.getElementById('shares').textContent = `${st.accepted} / ${st.rejected} / ${st.stale}`;
+        document.getElementById('avgShareMinSub').textContent =
+          'Avg Share/min: ' + formatShareRate(st.avg_shares_per_min);
+
         document.getElementById('acceptedDiff').textContent = formatDiff(st.accepted_diff);
-        document.getElementById('avgIntervalSub').textContent =
-          'Avg Interval: ' + formatInterval(st.avg_share_interval_secs);
+        document.getElementById('actualDiffSub').textContent =
+          'Actual: ' + (st.actual_accepted_diff > 0 ? formatDiff(st.actual_accepted_diff) : '-');
+
         const totalShares = st.accepted + st.rejected + st.stale;
         const rateEl = document.getElementById('acceptRate');
         if (totalShares > 0) {
@@ -908,12 +936,16 @@ Change Log:
         document.getElementById('netHashrate').textContent =
           st.network_hashrate_mh_s != null ? formatHashrate(st.network_hashrate_mh_s) : '-';
         document.getElementById('netDiffSub').textContent =
-          'Diff: ' + (st.network_difficulty != null ? formatDiff(st.network_difficulty) : '-');
+          'Diff: ' + (st.network_difficulty != null ? formatShortDiff(st.network_difficulty) : '-');
         document.getElementById('netBlockSub').textContent =
-          'Block: ' + (st.network_block_height != null ? st.network_block_height.toLocaleString() : '-');
+          'Block: ' + (st.network_block_height != null ? st.network_block_height.toLocaleString('en-US') : '-');
+        document.getElementById('netInfoPopover').innerHTML =
+          `Global VRSC network hashrate, difficulty, and current block height cached from <code>[network]</code>.` +
+          (st.network_difficulty != null ? `<br/>Exact Diff: <code>${formatFullGlobal(st.network_difficulty)}</code>` : '');
 
         cachedAvgMh = st.avg_hashrate_mh_s || 0;
         renderSparkline(st.history);
+        renderTopShares(st.top_shares);
 
         cachedWorkers = workers;
         renderWorkers(cachedWorkers);
@@ -923,14 +955,15 @@ Change Log:
           <td><code>${p.endpoint}</code></td>
           <td>${p.tls ? 'Yes' : 'No'}</td>
           <td><span class="badge ${p.active ? 'active' : 'standby'}">${p.active ? 'Active' : 'Standby'}</span></td>
-          <td>${p.latency_ms != null ? p.latency_ms + ' ms' : '-'}</td>
+          <td>${formatPing(p.latency_ms)}</td>
+          <td>${formatPing(p.ping_ms)}</td>
           <td>${p.accepted} / ${p.rejected} / ${p.stale}</td>
           <td>${formatDiff(p.accepted_diff)}</td>
           <td>${p.failovers}</td>
         </tr>`).join('');
 
         document.getElementById('lastUpdated').textContent =
-          'Updated ' + new Date().toLocaleTimeString();
+          'Updated ' + new Date().toLocaleTimeString('en-US', { hour12: false });
       } catch (e) {
         document.getElementById('connDot').className = 'dot';
         document.getElementById('lastUpdated').textContent = 'Connection error';

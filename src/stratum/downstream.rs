@@ -2,6 +2,7 @@
 // File: src/stratum/downstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.2: Added lightweight Linux kernel TCP_INFO (tcpi_rtt) reader to track miner -> proxy ping_ms without root/raw sockets or extra dependencies.
 // - v1.0.0: Initial public release with downstream TCP Stratum server, idle timeout enforcement, and Verus mining.submit rewrite (params[3]).
 
 use crate::state::AppState;
@@ -17,6 +18,67 @@ use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tracing::{debug, info, warn};
 
 pub type WorkerSenderMap = Arc<RwLock<HashMap<u64, mpsc::Sender<String>>>>;
+
+const WORKER_PING_INTERVAL_SECS: u64 = 10;
+
+/// Reads smoothed TCP RTT (in milliseconds) directly from the Linux kernel TCP_INFO socket option.
+/// Zero extra packets, zero root/raw-socket privileges, and zero extra crate dependencies.
+#[cfg(target_os = "linux")]
+fn tcp_info_rtt_ms(stream: &TcpStream) -> Option<u64> {
+    use std::os::unix::io::AsRawFd;
+
+    const IPPROTO_TCP: i32 = 6;
+    const TCP_INFO: i32 = 11;
+    // Offset of `tcpi_rtt` (u32, microseconds) in Linux's `struct tcp_info`
+    const TCPI_RTT_OFFSET: usize = 68;
+
+    #[repr(C)]
+    struct TcpInfoBuf([u8; 104]);
+
+    extern "C" {
+        fn getsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *mut std::ffi::c_void,
+            optlen: *mut u32,
+        ) -> i32;
+    }
+
+    let mut info = TcpInfoBuf([0u8; 104]);
+    let mut len = std::mem::size_of::<TcpInfoBuf>() as u32;
+    let fd = stream.as_raw_fd();
+
+    let rc = unsafe {
+        getsockopt(
+            fd,
+            IPPROTO_TCP,
+            TCP_INFO,
+            (&mut info as *mut TcpInfoBuf).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 || (len as usize) < TCPI_RTT_OFFSET + 4 {
+        return None;
+    }
+
+    let rtt_bytes = [
+        info.0[TCPI_RTT_OFFSET],
+        info.0[TCPI_RTT_OFFSET + 1],
+        info.0[TCPI_RTT_OFFSET + 2],
+        info.0[TCPI_RTT_OFFSET + 3],
+    ];
+    let rtt_us = u32::from_ne_bytes(rtt_bytes);
+    if rtt_us == 0 {
+        return None;
+    }
+    Some((rtt_us as f64 / 1000.0).round() as u64)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tcp_info_rtt_ms(_stream: &TcpStream) -> Option<u64> {
+    None
+}
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_downstream_server(
@@ -110,15 +172,20 @@ async fn handle_worker(
     mux: Arc<Mutex<ExtranonceMux>>,
     worker_senders: WorkerSenderMap,
 ) {
+    let initial_ping = tcp_info_rtt_ms(&stream);
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let (reply_tx, mut reply_rx) = mpsc::channel::<String>(64);
     let read_timeout = Duration::from_secs(client_timeout_secs.max(30));
+    let mut ping_ticker = tokio::time::interval(Duration::from_secs(WORKER_PING_INTERVAL_SECS));
 
     worker_senders.write().await.insert(worker_id, reply_tx);
     state
         .register_worker(worker_id, remote_addr.clone(), slot_prefix.clone())
         .await;
+    if initial_ping.is_some() {
+        state.set_worker_ping(worker_id, initial_ping).await;
+    }
     info!(
         "Worker #{} connected from {} (prefix={})",
         worker_id, remote_addr, slot_prefix
@@ -128,6 +195,11 @@ async fn handle_worker(
     loop {
         line_buf.clear();
         tokio::select! {
+            _ = ping_ticker.tick() => {
+                if let Some(ms) = tcp_info_rtt_ms(reader.get_ref().as_ref()) {
+                    state.set_worker_ping(worker_id, Some(ms)).await;
+                }
+            }
             read_res = tokio::time::timeout(read_timeout, reader.read_line(&mut line_buf)) => {
                 match read_res {
                     Err(_) => {
@@ -203,6 +275,9 @@ async fn handle_worker(
                                 }
                             }
                             "mining.submit" => {
+                                if let Some(ms) = tcp_info_rtt_ms(reader.get_ref().as_ref()) {
+                                    state.set_worker_ping(worker_id, Some(ms)).await;
+                                }
                                 let mut payload = req.clone();
                                 let up_en2_sz = sub_ctx.read().await.extranonce2_size;
                                 if let Some(params) = payload.get_mut("params").and_then(|p| p.as_array_mut()) {

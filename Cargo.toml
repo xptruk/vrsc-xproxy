@@ -3,7 +3,7 @@
 
 [package]
 name = "vrsc-xproxy"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 authors = ["Siptruk"]
 description = "Lightweight open-source Stratum proxy for Verus Coin (VRSC) with embedded monitoring dashboard"
@@ -22,6 +22,9 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hex = "0.4"
+
+[build-dependencies]
+cc = "1"
 
 [profile.release]
 opt-level = "s"
