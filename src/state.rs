@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.3: Increased top_shares retention cap from 5 to 50 (MAX_TOP_SHARES) to support paginated Top 50 Actual Shares view in the dashboard, and added global & per-worker effort_pct calculated against network_difficulty.
 // - v1.2.2: Added avg_shares_per_min (global and per-worker, frozen at disconnected_at for offline workers), actual_accepted_diff and top_shares tracking for Actual Share Difficulty (VerusHash v2.3), and pool_ping_ms / ping_ms (TCP ping proxy -> pool), worker ping_ms (TCP_INFO miner -> proxy) with set_pool_ping and set_worker_ping helpers.
 // - v1.2.0: Added global network_difficulty, network_hashrate_mh_s, network_block_height, network_updated_at cache, and avg_share_interval_secs (global and per-worker, frozen at disconnected_at for offline workers).
 // - v1.0.2: Shortened effective hashrate rolling window (HASHRATE_WINDOW_SECS) from 600s to 300s so short-term hashrate diverges faster from session average.
@@ -23,6 +24,8 @@ const HASHRATE_WINDOW_SECS: u64 = 300;
 const MIN_HASHRATE_WINDOW_SECS: u64 = 120;
 // Maximum number of offline worker records kept in memory
 const MAX_OFFLINE_WORKERS: usize = 50;
+// Maximum number of top actual share records kept in memory
+const MAX_TOP_SHARES: usize = 50;
 
 pub fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -60,6 +63,12 @@ fn round_secs(val: f64) -> f64 {
 /// Rounds shares-per-minute rate to 2 decimal places.
 fn round_rate(val: f64) -> f64 {
     let rounded = (val * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Rounds effort percentage to 4 decimal places.
+fn round_effort(val: f64) -> f64 {
+    let rounded = (val * 10_000.0).round() / 10_000.0;
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
@@ -108,6 +117,7 @@ pub struct WorkerSnapshot {
     pub avg_hashrate_mh_s: f64,
     pub avg_share_interval_secs: Option<f64>,
     pub avg_shares_per_min: f64,
+    pub effort_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,7 +206,11 @@ impl WorkerRecord {
         round_rate(self.accepted as f64 / elapsed_mins)
     }
 
-    pub fn to_snapshot(&self) -> WorkerSnapshot {
+    pub fn to_snapshot(&self, network_difficulty: Option<f64>) -> WorkerSnapshot {
+        let effort_pct = network_difficulty
+            .filter(|nd| nd.is_finite() && *nd > 0.0)
+            .map(|nd| round_effort((self.accepted_diff / nd) * 100.0));
+
         WorkerSnapshot {
             id: self.id,
             name: self.name.clone(),
@@ -217,6 +231,7 @@ impl WorkerRecord {
             avg_hashrate_mh_s: round_mh_s(self.avg_mh_s()),
             avg_share_interval_secs: self.avg_share_interval_secs(),
             avg_shares_per_min: self.avg_shares_per_min(),
+            effort_pct,
         }
     }
 }
@@ -262,6 +277,7 @@ pub struct StatusSnapshot {
     pub network_hashrate_mh_s: Option<f64>,
     pub network_block_height: Option<u64>,
     pub network_updated_at: Option<u64>,
+    pub effort_pct: Option<f64>,
     pub top_shares: Vec<TopShare>,
     pub history: Vec<HashratePoint>,
 }
@@ -349,7 +365,7 @@ impl AppState {
                 network_updated_at: None,
                 pools,
                 workers: HashMap::new(),
-                top_shares: Vec::with_capacity(5),
+                top_shares: Vec::with_capacity(MAX_TOP_SHARES),
                 history: VecDeque::with_capacity(history_capacity),
                 history_capacity,
             })),
@@ -603,7 +619,7 @@ impl AppState {
                     .partial_cmp(&a.actual_diff)
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            st.top_shares.truncate(5);
+            st.top_shares.truncate(MAX_TOP_SHARES);
         }
     }
 
@@ -653,6 +669,10 @@ impl AppState {
         } else {
             0.0
         };
+        let effort_pct = st
+            .network_difficulty
+            .filter(|nd| nd.is_finite() && *nd > 0.0)
+            .map(|nd| round_effort((accepted_diff / nd) * 100.0));
 
         StatusSnapshot {
             version: env!("CARGO_PKG_VERSION"),
@@ -677,6 +697,7 @@ impl AppState {
             network_hashrate_mh_s: st.network_hashrate_mh_s,
             network_block_height: st.network_block_height,
             network_updated_at: st.network_updated_at,
+            effort_pct,
             top_shares: st.top_shares.clone(),
             history: st.history.iter().cloned().collect(),
         }
@@ -684,7 +705,12 @@ impl AppState {
 
     pub async fn workers_snapshot(&self) -> Vec<WorkerSnapshot> {
         let st = self.inner.read().await;
-        let mut list: Vec<WorkerSnapshot> = st.workers.values().map(|w| w.to_snapshot()).collect();
+        let net_diff = st.network_difficulty;
+        let mut list: Vec<WorkerSnapshot> = st
+            .workers
+            .values()
+            .map(|w| w.to_snapshot(net_diff))
+            .collect();
         // Sort active workers first, then by worker ID ascending
         list.sort_by_key(|w| (!w.active, w.id));
         list

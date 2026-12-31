@@ -8,6 +8,22 @@ Author: Siptruk
 
 All notable changes to `vrsc-xproxy` are documented in this file. Entries are ordered descending (newest first).
 
+## v1.2.3 - Dashboard UI Polish, Top 50 Pagination, Rolling 1m Share Rate & Effort (%)
+
+### Added
+- Added header **Tooltip toggle** (default `OFF`) to show/hide inline info buttons (`?`) across the dashboard.
+- Expanded **Top 5 Actual Shares** to **Top 50 Actual Shares** (`MAX_TOP_SHARES = 50` in `src/state.rs`) with 5-row pagination (`Prev` / `Next`) in `src/web/index.html`.
+- Added backend-calculated **Effort (%)** (`effort_pct` against `network_difficulty` using `accepted_diff`) in `src/state.rs`, displayed on the **Total Accepted Share** card and per worker in the **Workers** table.
+- Added inline SVG icons inside the combined header **Uptime & Updated** capsule pill.
+
+### Changed
+- Renamed **Accepted Share Diff** card to **TOTAL ACCEPTED SHARE**.
+- Simplified **WORKERS** card label with colored inactive count.
+- Moved **Uptime** into the header pill alongside **Updated**.
+- Kept **Active Pool** **Latency** and **Ping** on a single line.
+- Updated responsive KPI grid breakpoints (`6x1` / `3x2` / `2x3` / `1x6`).
+- Replaced global **Avg Share/min** with rolling **1m Share Rate** computed live every second via `tick()` and `updateShareSub()`.
+
 ## v1.2.2 - Actual Share Difficulty (VerusHash v2.3), TCP RTT Ping, Dashboard Formatting & Top Shares Panel
 
 ### Added

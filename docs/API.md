@@ -3,6 +3,7 @@ Project Name: vrsc-xproxy
 File: docs/API.md
 Author: Siptruk
 Change Log:
+- v1.2.3: Bumped API version example to 1.2.3, added effort_pct (nullable f64, accepted_diff / network_difficulty * 100) to /api/status and /api/workers, and updated top_shares[] retention cap from 5 to 50.
 - v1.2.2: Bumped API version example to 1.2.2, replaced avg_share_interval_secs with avg_shares_per_min, added ping_ms/pool_ping_ms (Linux TCP_INFO), actual_accepted_diff (VerusHash v2.3 diff-1 scale), and top_shares[] to /api/status.
 - v1.2.1: Updated API version example to 1.2.1 and documented network_* fields and avg_share_interval_secs on /api/status and /api/workers.
 - v1.2.0: Added global VRSC network metrics and average share submission interval fields.
@@ -13,15 +14,15 @@ Change Log:
 
 # JSON API Reference
 
-Base URL defaults to `[http://127.0.0.1:8080](http://127.0.0.1:8080)`. All endpoints are read-only `GET` routes returning `application/json`.
+Base URL defaults to `http://127.0.0.1:8080`. All endpoints are read-only `GET` routes returning `application/json`.
 
 ## `GET /api/status`
 
-Global proxy health, share totals, active/inactive worker counts, VRSC network metrics, top actual shares, and hashrate ring buffer.
+Global proxy health, share totals, active/inactive worker counts, VRSC network metrics, effort percentage, top 50 actual shares, and hashrate ring buffer.
 
 ```json
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "uptime_secs": 3600,
   "active_pool": "vapor-sg",
   "pool_connected": true,
@@ -41,6 +42,7 @@ Global proxy health, share totals, active/inactive worker counts, VRSC network m
   "network_hashrate_mh_s": 42000000.0,
   "network_difficulty": 123456.789,
   "network_block_height": 3456789,
+  "effort_pct": 0.0001,
   "top_shares": [
     {
       "worker_name": "w1",
@@ -79,7 +81,8 @@ List of connected (`active: true`) and previously connected (`active: false`) wo
     "actual_accepted_diff": 0.07768789,
     "hashrate_mh_s": 0.49862,
     "avg_hashrate_mh_s": 0.48125,
-    "avg_shares_per_min": 5
+    "avg_shares_per_min": 5,
+    "effort_pct": 0.0001
   }
 ]
 ```
@@ -117,6 +120,7 @@ Configured upstream pools in failover priority order.
 - `ping_ms` (and `pool_ping_ms`) is read directly from the Linux kernel via `TCP_INFO` (`tcpi_rtt`) without root privileges or raw sockets, and returns `null` on non-Linux platforms.
 - `accepted_diff` sums the upstream pool's assigned `current_difficulty` (derived from full 256-bit big-endian `mining.set_target` or `mining.set_difficulty`) for each accepted share.
 - `actual_accepted_diff` sums the actual VerusHash v2.3 difficulty of each accepted share (with PBaaS non-canonical field clearing), scaled to Bitcoin diff-1 (`0x00000000ffff0000...`) to match `current_difficulty` and `accepted_diff`.
-- `top_shares[]` contains up to the top 5 highest actual-difficulty shares observed since proxy startup.
+- `effort_pct` (global on `/api/status` and per-worker on `/api/workers`) is calculated in the backend as `(accepted_diff / network_difficulty) * 100`, rounded to 4 decimal places. Returns `null` when `network_difficulty` is unavailable.
+- `top_shares[]` contains up to the top 50 highest actual-difficulty shares observed since proxy startup (`MAX_TOP_SHARES = 50`).
 - Reconnecting offline workers matching the same `(name, IP)` merge their cumulative share stats (`accepted`, `rejected`, `stale`, `accepted_diff`, `last_share_at`) without carrying over old `recent_shares`.
 - On idle TLS close (`ErrorKind::UnexpectedEof`), the proxy retries the same pool cleanly without incrementing `failovers`.
