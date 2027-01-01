@@ -2,6 +2,7 @@
 // File: src/main.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Passed cfg.proxy.enable_actual_diff into AppState::new and upstream::run_upstream_loop so actual share difficulty computation and UI display follow config.toml.
 // - v1.2.1: Added "info" JSON nesting support and unit-aware difficulty parser (e.g. "495.07324471 G"), plus automatic block height fallback from diff_api_url.
 // - v1.2.0: Added optional background network fetcher task (spawn_network_fetcher) supporting separate api_url, diff_api_url, and block_api_url, "mininginfo" nesting, string hashrate units, and custom User-Agent.
 // - v1.0.0: Initial public release wiring runtime config, shared state, Stratum tasks, history sampler, and Axum web server.
@@ -231,12 +232,17 @@ async fn main() {
     });
 
     info!(
-        "Starting vrsc-xproxy v{} with {} upstream pool(s)",
+        "Starting vrsc-xproxy v{} with {} upstream pool(s) (enable_actual_diff={})",
         env!("CARGO_PKG_VERSION"),
-        cfg.pools.len()
+        cfg.pools.len(),
+        cfg.proxy.enable_actual_diff
     );
 
-    let state = AppState::new(&cfg.pools, cfg.proxy.history_capacity);
+    let state = AppState::new(
+        &cfg.pools,
+        cfg.proxy.history_capacity,
+        cfg.proxy.enable_actual_diff,
+    );
     let sub_ctx = Arc::new(RwLock::new(SubscribeContext::default()));
     let (bcast_tx, _) = broadcast::channel::<UpstreamEvent>(128);
     let (submit_tx, submit_rx) = mpsc::channel::<DownstreamSubmit>(256);
@@ -265,9 +271,18 @@ async fn main() {
     let up_ctx = sub_ctx.clone();
     let up_bcast = bcast_tx.clone();
     let up_pools = cfg.pools.clone();
+    let enable_actual_diff = cfg.proxy.enable_actual_diff;
     let up_task = tokio::spawn(async move {
-        upstream::run_upstream_loop(up_pools, up_state, up_ctx, up_bcast, submit_rx, reply_tx)
-            .await;
+        upstream::run_upstream_loop(
+            up_pools,
+            enable_actual_diff,
+            up_state,
+            up_ctx,
+            up_bcast,
+            submit_rx,
+            reply_tx,
+        )
+        .await;
     });
 
     let down_task = tokio::spawn(async move {

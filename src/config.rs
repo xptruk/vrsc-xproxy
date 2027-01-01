@@ -2,6 +2,7 @@
 // File: src/config.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Added enable_actual_diff toggle (default true) to ProxyConfig so actual share difficulty computation and UI display can be disabled via config.toml.
 // - v1.2.0: Added optional NetworkConfig section (`[network]`) with api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
 // - v1.0.0: Initial public release with TOML configuration loader and validation for proxy, web, and upstream pools.
 
@@ -27,6 +28,8 @@ pub struct ProxyConfig {
     pub mux_prefix_bytes: usize,
     #[serde(default = "default_history_capacity")]
     pub history_capacity: usize,
+    #[serde(default = "default_enable_actual_diff")]
+    pub enable_actual_diff: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +75,10 @@ fn default_mux_prefix_bytes() -> usize {
 
 fn default_history_capacity() -> usize {
     120
+}
+
+fn default_enable_actual_diff() -> bool {
+    true
 }
 
 fn default_worker_name() -> String {

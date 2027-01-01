@@ -2,6 +2,7 @@
 // File: src/stratum/downstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Added graceful TCP shutdown and clear warning log when extranonce2 mux slots are exhausted (prevents silent drop or panic).
 // - v1.2.2: Added lightweight Linux kernel TCP_INFO (tcpi_rtt) reader to track miner -> proxy ping_ms without root/raw sockets or extra dependencies.
 // - v1.0.0: Initial public release with downstream TCP Stratum server, idle timeout enforcement, and Verus mining.submit rewrite (params[3]).
 
@@ -95,8 +96,8 @@ pub async fn run_downstream_server(
         .await
         .expect("Failed to bind downstream Stratum TCP port");
     info!(
-        "Downstream Stratum server listening on {} (timeout={}s)",
-        bind_addr, client_timeout_secs
+        "Downstream Stratum server listening on {} (timeout={}s, mux_prefix_bytes={})",
+        bind_addr, client_timeout_secs, mux_prefix_bytes
     );
 
     let mux = Arc::new(Mutex::new(ExtranonceMux::new(mux_prefix_bytes)));
@@ -115,17 +116,26 @@ pub async fn run_downstream_server(
     let mut next_worker_id: u64 = 1;
     loop {
         match listener.accept().await {
-            Ok((stream, addr)) => {
-                let worker_id = next_worker_id;
-                next_worker_id += 1;
+            Ok((mut stream, addr)) => {
+                let (prefix_opt, max_slots, prefix_bytes) = {
+                    let mut m = mux.lock().await;
+                    (m.allocate_prefix(), m.max_slots(), m.prefix_bytes())
+                };
 
-                let prefix = match mux.lock().await.allocate_prefix() {
+                let prefix = match prefix_opt {
                     Some(p) => p,
                     None => {
-                        warn!("No free extranonce2 mux slot for {}", addr);
+                        warn!(
+                            "Worker capacity reached ({}/{} slots used for mux_prefix_bytes={}); gracefully disconnecting {}",
+                            max_slots, max_slots, prefix_bytes, addr
+                        );
+                        let _ = stream.shutdown().await;
                         continue;
                     }
                 };
+
+                let worker_id = next_worker_id;
+                next_worker_id += 1;
 
                 let state_c = state.clone();
                 let sub_ctx_c = sub_ctx.clone();

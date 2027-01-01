@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Added enable_actual_diff flag to InnerState, AppState::new, and StatusSnapshot so /api/status syncs actual share difficulty visibility with config.toml and skips top_shares recording when disabled.
 // - v1.2.3: Increased top_shares retention cap from 5 to 50 (MAX_TOP_SHARES) to support paginated Top 50 Actual Shares view in the dashboard, and added global & per-worker effort_pct calculated against network_difficulty.
 // - v1.2.2: Added avg_shares_per_min (global and per-worker, frozen at disconnected_at for offline workers), actual_accepted_diff and top_shares tracking for Actual Share Difficulty (VerusHash v2.3), and pool_ping_ms / ping_ms (TCP ping proxy -> pool), worker ping_ms (TCP_INFO miner -> proxy) with set_pool_ping and set_worker_ping helpers.
 // - v1.2.0: Added global network_difficulty, network_hashrate_mh_s, network_block_height, network_updated_at cache, and avg_share_interval_secs (global and per-worker, frozen at disconnected_at for offline workers).
@@ -257,6 +258,7 @@ pub struct PoolSnapshot {
 pub struct StatusSnapshot {
     pub version: &'static str,
     pub uptime_secs: u64,
+    pub enable_actual_diff: bool,
     pub active_pool: Option<String>,
     pub pool_connected: bool,
     pub pool_latency_ms: Option<u64>,
@@ -284,6 +286,7 @@ pub struct StatusSnapshot {
 
 pub struct InnerState {
     pub started_at: u64,
+    pub enable_actual_diff: bool,
     pub active_pool_idx: Option<usize>,
     pub current_difficulty: f64,
     pub network_difficulty: Option<f64>,
@@ -334,7 +337,11 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(pool_cfgs: &[PoolConfig], history_capacity: usize) -> Self {
+    pub fn new(
+        pool_cfgs: &[PoolConfig],
+        history_capacity: usize,
+        enable_actual_diff: bool,
+    ) -> Self {
         let pools = pool_cfgs
             .iter()
             .map(|p| PoolSnapshot {
@@ -357,6 +364,7 @@ impl AppState {
         Self {
             inner: Arc::new(RwLock::new(InnerState {
                 started_at: now_unix_secs(),
+                enable_actual_diff,
                 active_pool_idx: None,
                 current_difficulty: 1.0,
                 network_difficulty: None,
@@ -562,6 +570,7 @@ impl AppState {
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "unknown".to_string());
         let net_diff = st.network_difficulty;
+        let track_actual = st.enable_actual_diff;
 
         if let Some(idx) = active_idx {
             if let Some(pool) = st.pools.get_mut(idx) {
@@ -583,16 +592,18 @@ impl AppState {
             if accepted {
                 w.accepted += 1;
                 w.accepted_diff += diff;
-                if let Some(ad) = actual_diff {
-                    if ad.is_finite() && ad > 0.0 {
-                        w.actual_accepted_diff += ad;
-                        new_top_share = Some(TopShare {
-                            worker_name: w.name.clone(),
-                            actual_diff: round_diff(ad),
-                            pool_name: active_pool_name,
-                            timestamp: now,
-                            is_block_found: net_diff.map(|nd| ad >= nd).unwrap_or(false),
-                        });
+                if track_actual {
+                    if let Some(ad) = actual_diff {
+                        if ad.is_finite() && ad > 0.0 {
+                            w.actual_accepted_diff += ad;
+                            new_top_share = Some(TopShare {
+                                worker_name: w.name.clone(),
+                                actual_diff: round_diff(ad),
+                                pool_name: active_pool_name,
+                                timestamp: now,
+                                is_block_found: net_diff.map(|nd| ad >= nd).unwrap_or(false),
+                            });
+                        }
                     }
                 }
                 w.last_share_at = Some(now);
@@ -677,6 +688,7 @@ impl AppState {
         StatusSnapshot {
             version: env!("CARGO_PKG_VERSION"),
             uptime_secs,
+            enable_actual_diff: st.enable_actual_diff,
             active_pool: active_pool.map(|p| p.name.clone()),
             pool_connected: active_pool.map(|p| p.connected).unwrap_or(false),
             pool_latency_ms: active_pool.and_then(|p| p.latency_ms),

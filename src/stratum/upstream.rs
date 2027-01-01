@@ -2,6 +2,7 @@
 // File: src/stratum/upstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Added enable_actual_diff parameter to run_upstream_loop and handle_connection so VerusHash v2.3 actual_diff computation is skipped when disabled in config.toml.
 // - v1.2.2: Wired VerusHash v2.3 FFI helper (compute_actual_diff) into submit_rx.recv() using cached JobContext (last 20 jobs) and extranonce1, forwarded actual_diff into state.record_share, and added periodic background TCP ping task (every 30s) via state.set_pool_ping.
 // - v1.0.0: Initial public release with TCP/TLS upstream Stratum client (aws_lc_rs), clean idle EOF handling, 256-bit target parsing, and automatic failover.
 
@@ -151,6 +152,7 @@ fn parse_difficulty_value(val: &Value) -> Option<f64> {
 
 pub async fn run_upstream_loop(
     pools: Vec<PoolConfig>,
+    enable_actual_diff: bool,
     state: AppState,
     sub_ctx: Arc<RwLock<SubscribeContext>>,
     bcast_tx: broadcast::Sender<UpstreamEvent>,
@@ -209,6 +211,7 @@ pub async fn run_upstream_loop(
                     handle_connection(
                         pool_idx,
                         pool,
+                        enable_actual_diff,
                         latency,
                         BufReader::new(r),
                         w,
@@ -231,6 +234,7 @@ pub async fn run_upstream_loop(
             handle_connection(
                 pool_idx,
                 pool,
+                enable_actual_diff,
                 latency,
                 BufReader::new(r),
                 w,
@@ -265,6 +269,7 @@ pub async fn run_upstream_loop(
 async fn handle_connection<R, W>(
     pool_idx: usize,
     pool: &PoolConfig,
+    enable_actual_diff: bool,
     connect_latency_ms: u64,
     mut reader: BufReader<R>,
     mut writer: W,
@@ -359,38 +364,40 @@ where
                                     sub_ctx.write().await.last_set_difficulty = Some(trimmed.to_string());
                                 }
                                 "mining.notify" => {
-                                    if let Some(params) = msg.get("params").and_then(|p| p.as_array()) {
-                                        if params.len() >= 7 {
-                                            if let (
-                                                Some(job_id),
-                                                Some(version),
-                                                Some(prevhash),
-                                                Some(merkleroot),
-                                                Some(reserved),
-                                                Some(nbits),
-                                            ) = (
-                                                params[0].as_str(),
-                                                params[1].as_str(),
-                                                params[2].as_str(),
-                                                params[3].as_str(),
-                                                params[4].as_str(),
-                                                params[6].as_str(),
-                                            ) {
-                                                if jobs.len() >= MAX_CACHED_JOBS {
-                                                    if let Some(first_key) = jobs.keys().next().cloned() {
-                                                        jobs.remove(&first_key);
+                                    if enable_actual_diff {
+                                        if let Some(params) = msg.get("params").and_then(|p| p.as_array()) {
+                                            if params.len() >= 7 {
+                                                if let (
+                                                    Some(job_id),
+                                                    Some(version),
+                                                    Some(prevhash),
+                                                    Some(merkleroot),
+                                                    Some(reserved),
+                                                    Some(nbits),
+                                                ) = (
+                                                    params[0].as_str(),
+                                                    params[1].as_str(),
+                                                    params[2].as_str(),
+                                                    params[3].as_str(),
+                                                    params[4].as_str(),
+                                                    params[6].as_str(),
+                                                ) {
+                                                    if jobs.len() >= MAX_CACHED_JOBS {
+                                                        if let Some(first_key) = jobs.keys().next().cloned() {
+                                                            jobs.remove(&first_key);
+                                                        }
                                                     }
+                                                    jobs.insert(
+                                                        job_id.to_string(),
+                                                        JobContext {
+                                                            version: version.to_string(),
+                                                            prevhash: prevhash.to_string(),
+                                                            merkleroot: merkleroot.to_string(),
+                                                            reserved: reserved.to_string(),
+                                                            nbits: nbits.to_string(),
+                                                        },
+                                                    );
                                                 }
-                                                jobs.insert(
-                                                    job_id.to_string(),
-                                                    JobContext {
-                                                        version: version.to_string(),
-                                                        prevhash: prevhash.to_string(),
-                                                        merkleroot: merkleroot.to_string(),
-                                                        reserved: reserved.to_string(),
-                                                        nbits: nbits.to_string(),
-                                                    },
-                                                );
                                             }
                                         }
                                     }
@@ -488,31 +495,35 @@ where
                     }
                 }
 
-                let actual_diff: Option<f64> = payload
-                    .get("params")
-                    .and_then(|p| p.as_array())
-                    .and_then(|params| {
-                        if params.len() < 5 {
-                            return None;
-                        }
-                        let job_id = params[1].as_str()?;
-                        let ntime = params[2].as_str()?;
-                        let nonce_tail = params[3].as_str()?;
-                        let solution = params[4].as_str()?;
-                        let job = jobs.get(job_id)?;
-                        let ctx = sub_ctx.try_read().ok()?;
-                        verushash::compute_actual_diff(
-                            &job.version,
-                            &job.prevhash,
-                            &job.merkleroot,
-                            &job.reserved,
-                            ntime,
-                            &job.nbits,
-                            &ctx.extranonce1,
-                            nonce_tail,
-                            solution,
-                        )
-                    });
+                let actual_diff: Option<f64> = if enable_actual_diff {
+                    payload
+                        .get("params")
+                        .and_then(|p| p.as_array())
+                        .and_then(|params| {
+                            if params.len() < 5 {
+                                return None;
+                            }
+                            let job_id = params[1].as_str()?;
+                            let ntime = params[2].as_str()?;
+                            let nonce_tail = params[3].as_str()?;
+                            let solution = params[4].as_str()?;
+                            let job = jobs.get(job_id)?;
+                            let ctx = sub_ctx.try_read().ok()?;
+                            verushash::compute_actual_diff(
+                                &job.version,
+                                &job.prevhash,
+                                &job.merkleroot,
+                                &job.reserved,
+                                ntime,
+                                &job.nbits,
+                                &ctx.extranonce1,
+                                nonce_tail,
+                                solution,
+                            )
+                        })
+                } else {
+                    None
+                };
 
                 if let Err(e) = send_json_line(&mut writer, &payload).await {
                     warn!("Failed to forward share to [{}]: {}", pool.name, e);

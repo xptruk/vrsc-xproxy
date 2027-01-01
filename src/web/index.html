@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.2.4: Synced dashboard visibility with enable_actual_diff from /api/status (hides global Actual diff line, per-worker Actual diff line, and Top 50 Actual Shares panel when false, expanding Hashrate History to full width).
 - v1.2.3: Added header Tooltip toggle (default OFF), renamed Accepted Share Diff to TOTAL ACCEPTED SHARE, simplified WORKERS card label with colored inactive count, moved Uptime into header pill alongside Updated with inline SVG icons, kept Active Pool Latency & Ping on one line, expanded Top 5 Actual Shares to Top 50 with 5-row pagination, updated responsive KPI grid breakpoints (6x1 / 3x2 / 2x3 / 1x6), replaced global Avg Share/min with rolling 1m Share Rate computed via tick() and updateShareSub(), and displayed backend-calculated Effort (%) (effort_pct) on Total Accepted Share card and Workers table.
 - v1.2.2: Global en-US number formatting, shortened Network Diff (K/M/G/T) with full value in tooltip, replaced Avg Interval with integer Avg Share/min (global and per-worker), added Actual Share Diff placeholder, merged Uptime/Offline into Status column, stacked per-worker A/R/S + Accept Rate + Avg Share/min, renamed Acc Diff to Accepted Share (Target/Actual), added side-by-side Top 5 Actual Shares panel next to Hashrate History, added ping (TCP RTT) display to the Active Pool card (pool_ping_ms), Upstream Pools table (ping_ms), and Workers table under Agent / Address (ping_ms).
 - v1.2.1: Restored full Workers table tooltips, merged Agent/Address and Hashrate/Avg Hash columns, added Upstream Pools table tooltips, removed Updated timestamp from Network (VRSC) card, and kept floating tooltip portal with conditional transparent scrollbar (3+ workers).
@@ -107,6 +108,9 @@ Change Log:
       grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
       gap: 12px;
       margin-bottom: 16px;
+    }
+    .two-col.single-col {
+      grid-template-columns: minmax(0, 1fr);
     }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
@@ -327,7 +331,7 @@ Change Log:
     <header>
       <div class="brand">
         <span class="dot" id="connDot"></span>
-        <h1>vrsc-xproxy <span class="version" id="version">v1.2.3</span></h1>
+        <h1>vrsc-xproxy <span class="version" id="version">v1.2.4</span></h1>
       </div>
       <div class="header-actions">
         <div class="meta-pill" title="Proxy Uptime & Last Updated">
@@ -421,7 +425,7 @@ Change Log:
           <div class="label">Total Accepted Share</div>
           <span class="info-wrap">
             <button type="button" class="info-btn" aria-label="Info Total Accepted Share">?</button>
-            <span class="info-popover">Top: total pool target difficulty of accepted shares. Middle: total actual share difficulty achieved by this worker. Bottom: worker effort against current network difficulty.</span>
+            <span class="info-popover">Top: total pool target difficulty of accepted shares. Middle (when <code>enable_actual_diff = true</code>): total actual share difficulty achieved. Bottom: effort against current network difficulty.</span>
           </span>
         </div>
         <div class="value" id="acceptedDiff">0.0000</div>
@@ -442,7 +446,7 @@ Change Log:
       </div>
     </div>
 
-    <div class="two-col">
+    <div class="two-col" id="chartTopGrid">
       <div class="card">
         <div class="chart-header">
           <h2 class="chart-title">
@@ -459,7 +463,7 @@ Change Log:
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="topSharesCard">
         <div class="chart-header">
           <h2 class="chart-title">
             Top 50 Actual Shares
@@ -543,7 +547,7 @@ Change Log:
                 <span class="th-wrap">Shares (A / R / S)
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Worker Shares">?</button>
-                    <span class="info-popover">Cumulative shares submitted by this worker: Accepted / Rejected / Stale, Accept Rate %, and average accepted shares per minute (frozen when offline).</span>
+                    <span class="info-popover">Cumulative shares submitted by this worker: Accepted / Rejected / Stale, Accept Rate %, and rolling 1m Share Rate.</span>
                   </span>
                 </span>
               </th>
@@ -551,7 +555,7 @@ Change Log:
                 <span class="th-wrap">Accepted Share
                   <span class="info-wrap">
                     <button type="button" class="info-btn" aria-label="Info Worker Accepted Share">?</button>
-                    <span class="info-popover">Top: total pool target difficulty of accepted shares. Bottom: total actual share difficulty achieved by this worker.</span>
+                    <span class="info-popover">Top: total pool target difficulty of accepted shares. Middle (when enabled): total actual share difficulty achieved. Bottom: effort against network difficulty.</span>
                   </span>
                 </span>
               </th>
@@ -718,6 +722,7 @@ Change Log:
     let cachedWorkers = [];
     let cachedHistory = [];
     let cachedAvgMh = 0;
+    let enableActualDiff = true;
 
     // Top 50 Actual Shares pagination state
     const TOP_SHARES_MAX = 50;
@@ -742,7 +747,7 @@ Change Log:
     // Rolling 1m Share Rate state (timestamps of accepted shares in ms)
     let shareTimestamps = [];
     let lastAcceptedCount = null;
-    let workerShareTimestamps = {}; 
+    let workerShareTimestamps = {};
     let lastWorkerAccepted = {};
     let baseUptimeSecs = 0;
     let lastUptimeSyncMs = Date.now();
@@ -857,12 +862,6 @@ Change Log:
       return val.toLocaleString('en-US', { maximumFractionDigits: maxDec });
     }
 
-    // Integer format for per-worker accepted shares per minute
-    function formatShareRate(val) {
-      if (val == null || isNaN(val)) return '0';
-      return Math.round(Number(val)).toLocaleString('en-US');
-    }
-
     // Auto-scales API hashrate (always in MH/s) to KH/s, MH/s, GH/s, or TH/s.
     function formatHashrate(mh) {
       if (mh == null || isNaN(mh) || mh <= 0) return '0.00 KH/s';
@@ -949,6 +948,9 @@ Change Log:
             const actualText = w.actual_accepted_diff > 0 ? formatDiff(w.actual_accepted_diff) : '-';
             const pingText = w.active ? formatPing(w.ping_ms) : '-';
             const wRate1m = w.active ? getWorker1mRate(w.id) : 0;
+            const actualRow = enableActualDiff
+              ? `<span class="cell-sub">Actual: ${actualText}</span>`
+              : '';
             return `<tr class="${w.active ? '' : 'offline'}">
               <td><strong>${w.name}</strong></td>
               <td>
@@ -980,7 +982,7 @@ Change Log:
               <td>
                 <div class="cell-stack">
                   <span>Target: ${formatDiff(w.accepted_diff)}</span>
-                  <span class="cell-sub">Actual: ${actualText}</span>
+                  ${actualRow}
                   <span class="cell-sub">Effort: ${formatEffort(w.effort_pct)}</span>
                 </div>
               </td>
@@ -1091,6 +1093,8 @@ Change Log:
         ]);
 
         const nowMs = Date.now();
+        enableActualDiff = st.enable_actual_diff !== false;
+
         document.getElementById('version').textContent = 'v' + st.version;
         document.getElementById('hashrate').textContent = formatHashrate(st.total_hashrate_mh_s);
         document.getElementById('avgSub').textContent = 'Avg: ' + formatHashrate(st.avg_hashrate_mh_s);
@@ -1120,8 +1124,14 @@ Change Log:
 
         document.getElementById('shares').textContent = `${st.accepted} / ${st.rejected} / ${st.stale}`;
         document.getElementById('acceptedDiff').textContent = formatDiff(st.accepted_diff);
-        document.getElementById('actualDiffSub').textContent =
-          'Actual: ' + (st.actual_accepted_diff > 0 ? formatDiff(st.actual_accepted_diff) : '-');
+
+        const actualSubEl = document.getElementById('actualDiffSub');
+        actualSubEl.style.display = enableActualDiff ? '' : 'none';
+        if (enableActualDiff) {
+          actualSubEl.textContent =
+            'Actual: ' + (st.actual_accepted_diff > 0 ? formatDiff(st.actual_accepted_diff) : '-');
+        }
+
         document.getElementById('effortSub').textContent =
           'Effort: ' + formatEffort(st.effort_pct);
 
@@ -1157,7 +1167,17 @@ Change Log:
 
         cachedAvgMh = st.avg_hashrate_mh_s || 0;
         renderSparkline(st.history);
-        renderTopShares(st.top_shares);
+
+        const topSharesCard = document.getElementById('topSharesCard');
+        const chartTopGrid = document.getElementById('chartTopGrid');
+        if (enableActualDiff) {
+          topSharesCard.style.display = '';
+          chartTopGrid.classList.remove('single-col');
+          renderTopShares(st.top_shares);
+        } else {
+          topSharesCard.style.display = 'none';
+          chartTopGrid.classList.add('single-col');
+        }
 
         // Track per-worker accepted share timestamps for rolling 1m Share Rate
         const nowWorkerMs = Date.now();

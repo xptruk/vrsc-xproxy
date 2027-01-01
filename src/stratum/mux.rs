@@ -2,6 +2,7 @@
 // File: src/stratum/mux.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.4: Added max_slots() and prefix_bytes() helpers for graceful capacity-exhaustion logging without panicking.
 // - v1.0.0: Initial public release with extranonce2 prefix allocator and recycling pool to avoid nonce collisions.
 
 use std::collections::VecDeque;
@@ -26,6 +27,14 @@ impl ExtranonceMux {
             max_slots,
             recycled: VecDeque::new(),
         }
+    }
+
+    pub fn max_slots(&self) -> u32 {
+        self.max_slots
+    }
+
+    pub fn prefix_bytes(&self) -> usize {
+        self.prefix_bytes
     }
 
     pub fn allocate_prefix(&mut self) -> Option<String> {

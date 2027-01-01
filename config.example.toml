@@ -2,6 +2,7 @@
 # File: config.example.toml
 # Author: Siptruk
 # Change Log:
+# - v1.2.4: Changed default [web] listen bind IP to 127.0.0.1:8080, added enable_actual_diff toggle, and documented expected JSON structure for custom [network] API URLs.
 # - v1.2.0: Added optional [network] section with separate api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
 # - v1.0.0: Initial public release configuration for downstream listener, upstream failover pools, and web dashboard.
 
@@ -14,13 +15,23 @@ client_timeout_secs = 300
 mux_prefix_bytes = 1
 # Maximum hashrate history samples stored in RAM ring buffer (sampled every 30s)
 history_capacity = 120
+# Enable VerusHash v2.3 actual share difficulty calculation & UI display (restart required to change)
+enable_actual_diff = true
 
 [web]
-# Embedded monitoring dashboard & JSON API bind address
-listen = "0.0.0.0:8080"
+# Embedded monitoring dashboard & JSON API bind address:
+# - "127.0.0.1:8080" : Localhost only (safest default; accessible only from this machine or via SSH tunnel)
+# - "0.0.0.0:8080"   : All network interfaces (use when accessing from LAN or public VPS; ensure firewall rules)
+# - "<IP>:8080"      : Bind to one specific interface IP (e.g., LAN 192.168.1.10 or Tailscale/ZeroTier IP)
+listen = "127.0.0.1:8080"
 
 [network]
-# Optional external JSON API polling for global VRSC network stats
+# Optional external JSON API polling for global VRSC network stats.
+# Supported JSON wrapper roots: "mininginfo", "info", "result", or top-level object.
+# Accepted field keys (unit-suffixed strings like "97.37 GH/s" or "495.07324471 G" are supported):
+# - Difficulty : "difficulty", "network_difficulty", or "diff" (or plain numeric/string value)
+# - Hashrate   : "network_hashrate_mh_s" (MH/s) or "networkhashps" / "network_hashrate" / "hashrate" (H/s)
+# - Block      : "blocks", "blockheight", "block_height", or "height"
 enabled = true
 # Primary endpoint (network hashrate; also checked for difficulty & block height if present)
 api_url = "https://insight.verus.io/api/status?q=getMiningInfo"
