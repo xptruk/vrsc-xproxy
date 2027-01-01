@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.2.5: Renamed header tooltip toggle label from "Tips" to "Info", added auto-hide support for the Network (VRSC) KPI card when network_enabled is false (with 5-column KPI grid adjustment), and wired real-time SSE (/api/events) with automatic fallback to 4s HTTP polling.
 - v1.2.4: Synced dashboard visibility with enable_actual_diff from /api/status (hides global Actual diff line, per-worker Actual diff line, and Top 50 Actual Shares panel when false, expanding Hashrate History to full width).
 - v1.2.3: Added header Tooltip toggle (default OFF), renamed Accepted Share Diff to TOTAL ACCEPTED SHARE, simplified WORKERS card label with colored inactive count, moved Uptime into header pill alongside Updated with inline SVG icons, kept Active Pool Latency & Ping on one line, expanded Top 5 Actual Shares to Top 50 with 5-row pagination, updated responsive KPI grid breakpoints (6x1 / 3x2 / 2x3 / 1x6), replaced global Avg Share/min with rolling 1m Share Rate computed via tick() and updateShareSub(), and displayed backend-calculated Effort (%) (effort_pct) on Total Accepted Share card and Workers table.
 - v1.2.2: Global en-US number formatting, shortened Network Diff (K/M/G/T) with full value in tooltip, replaced Avg Interval with integer Avg Share/min (global and per-worker), added Actual Share Diff placeholder, merged Uptime/Offline into Status column, stacked per-worker A/R/S + Accept Rate + Avg Share/min, renamed Acc Diff to Accepted Share (Target/Actual), added side-by-side Top 5 Actual Shares panel next to Hashrate History, added ping (TCP RTT) display to the Active Pool card (pool_ping_ms), Upstream Pools table (ping_ms), and Workers table under Agent / Address (ping_ms).
@@ -96,12 +97,15 @@ Change Log:
       border-color: var(--accent); color: var(--accent); background: var(--accent-soft);
     }
 
-    /* Responsive KPI Grid: >1180px (6x1), <=1180px (3x2), <=640px (2x3), <=420px (1 col) */
+    /* Responsive KPI Grid: >1180px (6x1 or 5x1 when network hidden), <=1180px (3x2), <=640px (2x3), <=420px (1 col) */
     .grid {
       display: grid;
       grid-template-columns: repeat(6, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
+    }
+    .grid.grid-5 {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
     }
     .two-col {
       display: grid;
@@ -299,7 +303,8 @@ Change Log:
 
     /* Responsive breakpoints */
     @media (max-width: 1180px) {
-      .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid,
+      .grid.grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .value { font-size: 1.22rem; }
     }
     @media (max-width: 960px) {
@@ -310,7 +315,8 @@ Change Log:
       header { align-items: flex-start; gap: 10px; margin-bottom: 14px; }
       h1 { font-size: 1.18rem; }
       .header-actions { width: 100%; justify-content: space-between; }
-      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+      .grid,
+      .grid.grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
       .card { padding: 12px; }
       .value { font-size: 1.08rem; }
       .chart-wrap { height: 155px; }
@@ -322,7 +328,8 @@ Change Log:
       #floatingTooltip { width: 205px; font-size: 0.72rem; }
     }
     @media (max-width: 420px) {
-      .grid { grid-template-columns: 1fr; }
+      .grid,
+      .grid.grid-5 { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -331,7 +338,7 @@ Change Log:
     <header>
       <div class="brand">
         <span class="dot" id="connDot"></span>
-        <h1>vrsc-xproxy <span class="version" id="version">v1.2.4</span></h1>
+        <h1>vrsc-xproxy <span class="version" id="version">v1.2.5</span></h1>
       </div>
       <div class="header-actions">
         <div class="meta-pill" title="Proxy Uptime & Last Updated">
@@ -351,12 +358,12 @@ Change Log:
             <span id="lastUpdated">--:--:--</span>
           </span>
         </div>
-        <button id="tipsToggle" type="button" title="Toggle info tooltips (?)">Tips: Off</button>
+        <button id="tipsToggle" type="button" title="Toggle info tooltips (?)">Info: Off</button>
         <button id="themeToggle" type="button">Theme</button>
       </div>
     </header>
 
-    <div class="grid">
+    <div class="grid" id="kpiGrid">
       <div class="card">
         <div class="label-row">
           <div class="label">Total Hashrate</div>
@@ -388,7 +395,7 @@ Change Log:
         <div class="sub" id="diffSub">Current Diff: -</div>
       </div>
 
-      <div class="card">
+      <div class="card" id="networkCard">
         <div class="label-row">
           <div class="label">Network (VRSC)</div>
           <span class="info-wrap">
@@ -637,7 +644,7 @@ Change Log:
     const tipsBtn = document.getElementById('tipsToggle');
     const syncTipsLabel = () => {
       const enabled = root.getAttribute('data-tooltips') === 'on';
-      tipsBtn.textContent = enabled ? 'Tips: On' : 'Tips: Off';
+      tipsBtn.textContent = enabled ? 'Info: On' : 'Info: Off';
       tipsBtn.classList.toggle('toggle-active', enabled);
       if (!enabled) hideFloatingTip();
     };
@@ -1084,77 +1091,77 @@ Change Log:
       svg.addEventListener('pointerleave', hidePoint);
     }
 
-    async function refresh() {
-      try {
-        const [st, workers, pools] = await Promise.all([
-          fetch('/api/status').then(r => r.json()),
-          fetch('/api/workers').then(r => r.json()),
-          fetch('/api/pools').then(r => r.json())
-        ]);
+    function applySnapshot(st, workers, pools) {
+      const nowMs = Date.now();
+      enableActualDiff = st.enable_actual_diff !== false;
+      const networkEnabled = st.network_enabled !== false;
 
-        const nowMs = Date.now();
-        enableActualDiff = st.enable_actual_diff !== false;
+      document.getElementById('version').textContent = 'v' + st.version;
+      document.getElementById('hashrate').textContent = formatHashrate(st.total_hashrate_mh_s);
+      document.getElementById('avgSub').textContent = 'Avg: ' + formatHashrate(st.avg_hashrate_mh_s);
+      document.getElementById('diffSub').textContent = 'Current Diff: ' + formatDiff(st.current_difficulty);
 
-        document.getElementById('version').textContent = 'v' + st.version;
-        document.getElementById('hashrate').textContent = formatHashrate(st.total_hashrate_mh_s);
-        document.getElementById('avgSub').textContent = 'Avg: ' + formatHashrate(st.avg_hashrate_mh_s);
-        document.getElementById('diffSub').textContent = 'Current Diff: ' + formatDiff(st.current_difficulty);
+      const dot = document.getElementById('connDot');
+      dot.className = 'dot ' + (st.pool_connected ? 'ok' : '');
 
-        const dot = document.getElementById('connDot');
-        dot.className = 'dot ' + (st.pool_connected ? 'ok' : '');
+      const poolEl = document.getElementById('pool');
+      poolEl.textContent = st.active_pool || 'Disconnected';
+      poolEl.className = st.pool_connected ? 'ok' : 'bad';
+      document.getElementById('latencySub').textContent =
+        `Latency: ${formatPing(st.pool_latency_ms)} · Ping: ${formatPing(st.pool_ping_ms)}`;
 
-        const poolEl = document.getElementById('pool');
-        poolEl.textContent = st.active_pool || 'Disconnected';
-        poolEl.className = st.pool_connected ? 'ok' : 'bad';
-        document.getElementById('latencySub').textContent =
-          `Latency: ${formatPing(st.pool_latency_ms)} · Ping: ${formatPing(st.pool_ping_ms)}`;
-
-        // Track accepted share timestamps for rolling 1m Share Rate
-        if (lastAcceptedCount !== null && st.accepted > lastAcceptedCount) {
-          const delta = st.accepted - lastAcceptedCount;
-          for (let i = 0; i < delta; i++) {
-            shareTimestamps.push(nowMs);
-          }
-        } else if (lastAcceptedCount !== null && st.accepted < lastAcceptedCount) {
-          // Proxy restarted
-          shareTimestamps = [];
+      // Track accepted share timestamps for rolling 1m Share Rate
+      if (lastAcceptedCount !== null && st.accepted > lastAcceptedCount) {
+        const delta = st.accepted - lastAcceptedCount;
+        for (let i = 0; i < delta; i++) {
+          shareTimestamps.push(nowMs);
         }
-        lastAcceptedCount = st.accepted;
-        updateShareSub();
+      } else if (lastAcceptedCount !== null && st.accepted < lastAcceptedCount) {
+        // Proxy restarted
+        shareTimestamps = [];
+      }
+      lastAcceptedCount = st.accepted;
+      updateShareSub();
 
-        document.getElementById('shares').textContent = `${st.accepted} / ${st.rejected} / ${st.stale}`;
-        document.getElementById('acceptedDiff').textContent = formatDiff(st.accepted_diff);
+      document.getElementById('shares').textContent = `${st.accepted} / ${st.rejected} / ${st.stale}`;
+      document.getElementById('acceptedDiff').textContent = formatDiff(st.accepted_diff);
 
-        const actualSubEl = document.getElementById('actualDiffSub');
-        actualSubEl.style.display = enableActualDiff ? '' : 'none';
-        if (enableActualDiff) {
-          actualSubEl.textContent =
-            'Actual: ' + (st.actual_accepted_diff > 0 ? formatDiff(st.actual_accepted_diff) : '-');
-        }
+      const actualSubEl = document.getElementById('actualDiffSub');
+      actualSubEl.style.display = enableActualDiff ? '' : 'none';
+      if (enableActualDiff) {
+        actualSubEl.textContent =
+          'Actual: ' + (st.actual_accepted_diff > 0 ? formatDiff(st.actual_accepted_diff) : '-');
+      }
 
-        document.getElementById('effortSub').textContent =
-          'Effort: ' + formatEffort(st.effort_pct);
+      document.getElementById('effortSub').textContent =
+        'Effort: ' + formatEffort(st.effort_pct);
 
-        const totalShares = st.accepted + st.rejected + st.stale;
-        const rateEl = document.getElementById('acceptRate');
-        if (totalShares > 0) {
-          const pct = (st.accepted / totalShares) * 100;
-          rateEl.textContent = `Accept Rate: ${pct.toFixed(1)}%`;
-          rateEl.className = 'sub ' + (pct >= 98 ? 'ok' : pct >= 90 ? 'warn' : 'bad');
-        } else {
-          rateEl.textContent = 'Accept Rate: -';
-          rateEl.className = 'sub';
-        }
+      const totalShares = st.accepted + st.rejected + st.stale;
+      const rateEl = document.getElementById('acceptRate');
+      if (totalShares > 0) {
+        const pct = (st.accepted / totalShares) * 100;
+        rateEl.textContent = `Accept Rate: ${pct.toFixed(1)}%`;
+        rateEl.className = 'sub ' + (pct >= 98 ? 'ok' : pct >= 90 ? 'warn' : 'bad');
+      } else {
+        rateEl.textContent = 'Accept Rate: -';
+        rateEl.className = 'sub';
+      }
 
-        const inactiveClass = st.inactive_workers > 0 ? 'bad' : '';
-        document.getElementById('workersCount').innerHTML =
-          `${st.active_workers} <span style="color:var(--muted);font-weight:500">/</span> <span class="${inactiveClass}">${st.inactive_workers}</span>`;
+      const inactiveClass = st.inactive_workers > 0 ? 'bad' : '';
+      document.getElementById('workersCount').innerHTML =
+        `${st.active_workers} <span style="color:var(--muted);font-weight:500">/</span> <span class="${inactiveClass}">${st.inactive_workers}</span>`;
 
-        // Sync header uptime capsule
-        baseUptimeSecs = st.uptime_secs || 0;
-        lastUptimeSyncMs = nowMs;
-        document.getElementById('headerUptime').textContent = formatUptime(baseUptimeSecs);
+      // Sync header uptime capsule
+      baseUptimeSecs = st.uptime_secs || 0;
+      lastUptimeSyncMs = nowMs;
+      document.getElementById('headerUptime').textContent = formatUptime(baseUptimeSecs);
 
+      // Auto-hide Network (VRSC) KPI card when [network] enabled = false
+      const kpiGrid = document.getElementById('kpiGrid');
+      const networkCard = document.getElementById('networkCard');
+      if (networkEnabled) {
+        networkCard.style.display = '';
+        kpiGrid.classList.remove('grid-5');
         document.getElementById('netHashrate').textContent =
           st.network_hashrate_mh_s != null ? formatHashrate(st.network_hashrate_mh_s) : '-';
         document.getElementById('netDiffSub').textContent =
@@ -1164,56 +1171,70 @@ Change Log:
         document.getElementById('netInfoPopover').innerHTML =
           `Global VRSC network hashrate, difficulty, and current block height cached from <code>[network]</code>.` +
           (st.network_difficulty != null ? `<br/>Exact Diff: <code>${formatFullGlobal(st.network_difficulty)}</code>` : '');
+      } else {
+        networkCard.style.display = 'none';
+        kpiGrid.classList.add('grid-5');
+      }
 
-        cachedAvgMh = st.avg_hashrate_mh_s || 0;
-        renderSparkline(st.history);
+      cachedAvgMh = st.avg_hashrate_mh_s || 0;
+      renderSparkline(st.history);
 
-        const topSharesCard = document.getElementById('topSharesCard');
-        const chartTopGrid = document.getElementById('chartTopGrid');
-        if (enableActualDiff) {
-          topSharesCard.style.display = '';
-          chartTopGrid.classList.remove('single-col');
-          renderTopShares(st.top_shares);
-        } else {
-          topSharesCard.style.display = 'none';
-          chartTopGrid.classList.add('single-col');
-        }
+      const topSharesCard = document.getElementById('topSharesCard');
+      const chartTopGrid = document.getElementById('chartTopGrid');
+      if (enableActualDiff) {
+        topSharesCard.style.display = '';
+        chartTopGrid.classList.remove('single-col');
+        renderTopShares(st.top_shares);
+      } else {
+        topSharesCard.style.display = 'none';
+        chartTopGrid.classList.add('single-col');
+      }
 
-        // Track per-worker accepted share timestamps for rolling 1m Share Rate
-        const nowWorkerMs = Date.now();
-        workers.forEach(w => {
-          const prev = lastWorkerAccepted[w.id];
-          if (!w.active) {
-            workerShareTimestamps[w.id] = [];
-          } else if (prev !== undefined && w.accepted > prev) {
-            if (!workerShareTimestamps[w.id]) workerShareTimestamps[w.id] = [];
-            const delta = w.accepted - prev;
-            for (let i = 0; i < delta; i++) {
-              workerShareTimestamps[w.id].push(nowWorkerMs);
-            }
-          } else if (prev !== undefined && w.accepted < prev) {
-            workerShareTimestamps[w.id] = [];
+      // Track per-worker accepted share timestamps for rolling 1m Share Rate
+      const nowWorkerMs = Date.now();
+      workers.forEach(w => {
+        const prev = lastWorkerAccepted[w.id];
+        if (!w.active) {
+          workerShareTimestamps[w.id] = [];
+        } else if (prev !== undefined && w.accepted > prev) {
+          if (!workerShareTimestamps[w.id]) workerShareTimestamps[w.id] = [];
+          const delta = w.accepted - prev;
+          for (let i = 0; i < delta; i++) {
+            workerShareTimestamps[w.id].push(nowWorkerMs);
           }
-          lastWorkerAccepted[w.id] = w.accepted;
-        });
+        } else if (prev !== undefined && w.accepted < prev) {
+          workerShareTimestamps[w.id] = [];
+        }
+        lastWorkerAccepted[w.id] = w.accepted;
+      });
 
-        cachedWorkers = workers;
-        renderWorkers(cachedWorkers);
+      cachedWorkers = workers;
+      renderWorkers(cachedWorkers);
 
-        document.getElementById('poolsBody').innerHTML = pools.map(p => `<tr>
-          <td><strong>${p.name}</strong></td>
-          <td><code>${p.endpoint}</code></td>
-          <td>${p.tls ? 'Yes' : 'No'}</td>
-          <td><span class="badge ${p.active ? 'active' : 'standby'}">${p.active ? 'Active' : 'Standby'}</span></td>
-          <td>${formatPing(p.latency_ms)}</td>
-          <td>${formatPing(p.ping_ms)}</td>
-          <td>${p.accepted} / ${p.rejected} / ${p.stale}</td>
-          <td>${formatDiff(p.accepted_diff)}</td>
-          <td>${p.failovers}</td>
-        </tr>`).join('');
+      document.getElementById('poolsBody').innerHTML = pools.map(p => `<tr>
+        <td><strong>${p.name}</strong></td>
+        <td><code>${p.endpoint}</code></td>
+        <td>${p.tls ? 'Yes' : 'No'}</td>
+        <td><span class="badge ${p.active ? 'active' : 'standby'}">${p.active ? 'Active' : 'Standby'}</span></td>
+        <td>${formatPing(p.latency_ms)}</td>
+        <td>${formatPing(p.ping_ms)}</td>
+        <td>${p.accepted} / ${p.rejected} / ${p.stale}</td>
+        <td>${formatDiff(p.accepted_diff)}</td>
+        <td>${p.failovers}</td>
+      </tr>`).join('');
 
-        document.getElementById('lastUpdated').textContent =
-          new Date().toLocaleTimeString('en-US', { hour12: false });
+      document.getElementById('lastUpdated').textContent =
+        new Date().toLocaleTimeString('en-US', { hour12: false });
+    }
+
+    async function refresh() {
+      try {
+        const [st, workers, pools] = await Promise.all([
+          fetch('/api/status').then(r => r.json()),
+          fetch('/api/workers').then(r => r.json()),
+          fetch('/api/pools').then(r => r.json())
+        ]);
+        applySnapshot(st, workers, pools);
       } catch (e) {
         document.getElementById('connDot').className = 'dot';
         document.getElementById('lastUpdated').textContent = 'Error';
@@ -1221,8 +1242,43 @@ Change Log:
       }
     }
 
+    // Real-time SSE with automatic fallback to 4s HTTP polling
+    let pollTimer = null;
+    function startPolling() {
+      if (pollTimer) return;
+      pollTimer = setInterval(refresh, 4000);
+    }
+    function stopPolling() {
+      if (!pollTimer) return;
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    function connectSse() {
+      if (!window.EventSource) {
+        startPolling();
+        return;
+      }
+      const es = new EventSource('/api/events');
+      es.onopen = () => stopPolling();
+      es.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.status && Array.isArray(payload.workers) && Array.isArray(payload.pools)) {
+            applySnapshot(payload.status, payload.workers, payload.pools);
+          }
+        } catch (e) {
+          console.error('SSE parse error', e);
+        }
+      };
+      es.onerror = () => {
+        document.getElementById('connDot').className = 'dot';
+        startPolling();
+      };
+    }
+
     refresh();
-    setInterval(refresh, 4000);
+    connectSse();
     setInterval(tick, 1000);
   </script>
 </body>

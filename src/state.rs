@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.5: Added network_enabled flag to InnerState, AppState::new, and StatusSnapshot so /api/status syncs Network (VRSC) KPI card visibility with [network] enabled in config.toml.
 // - v1.2.4: Added enable_actual_diff flag to InnerState, AppState::new, and StatusSnapshot so /api/status syncs actual share difficulty visibility with config.toml and skips top_shares recording when disabled.
 // - v1.2.3: Increased top_shares retention cap from 5 to 50 (MAX_TOP_SHARES) to support paginated Top 50 Actual Shares view in the dashboard, and added global & per-worker effort_pct calculated against network_difficulty.
 // - v1.2.2: Added avg_shares_per_min (global and per-worker, frozen at disconnected_at for offline workers), actual_accepted_diff and top_shares tracking for Actual Share Difficulty (VerusHash v2.3), and pool_ping_ms / ping_ms (TCP ping proxy -> pool), worker ping_ms (TCP_INFO miner -> proxy) with set_pool_ping and set_worker_ping helpers.
@@ -259,6 +260,7 @@ pub struct StatusSnapshot {
     pub version: &'static str,
     pub uptime_secs: u64,
     pub enable_actual_diff: bool,
+    pub network_enabled: bool,
     pub active_pool: Option<String>,
     pub pool_connected: bool,
     pub pool_latency_ms: Option<u64>,
@@ -287,6 +289,7 @@ pub struct StatusSnapshot {
 pub struct InnerState {
     pub started_at: u64,
     pub enable_actual_diff: bool,
+    pub network_enabled: bool,
     pub active_pool_idx: Option<usize>,
     pub current_difficulty: f64,
     pub network_difficulty: Option<f64>,
@@ -341,6 +344,7 @@ impl AppState {
         pool_cfgs: &[PoolConfig],
         history_capacity: usize,
         enable_actual_diff: bool,
+        network_enabled: bool,
     ) -> Self {
         let pools = pool_cfgs
             .iter()
@@ -365,6 +369,7 @@ impl AppState {
             inner: Arc::new(RwLock::new(InnerState {
                 started_at: now_unix_secs(),
                 enable_actual_diff,
+                network_enabled,
                 active_pool_idx: None,
                 current_difficulty: 1.0,
                 network_difficulty: None,
@@ -689,6 +694,7 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION"),
             uptime_secs,
             enable_actual_diff: st.enable_actual_diff,
+            network_enabled: st.network_enabled,
             active_pool: active_pool.map(|p| p.name.clone()),
             pool_connected: active_pool.map(|p| p.connected).unwrap_or(false),
             pool_latency_ms: active_pool.and_then(|p| p.latency_ms),

@@ -2,6 +2,7 @@
 // File: src/main.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.5: Passed cfg.network.enabled into AppState::new for /api/status dashboard auto-hide, enabled ANSI terminal log coloring, and added a periodic 60s metric summary log task.
 // - v1.2.4: Passed cfg.proxy.enable_actual_diff into AppState::new and upstream::run_upstream_loop so actual share difficulty computation and UI display follow config.toml.
 // - v1.2.1: Added "info" JSON nesting support and unit-aware difficulty parser (e.g. "495.07324471 G"), plus automatic block height fallback from diff_api_url.
 // - v1.2.0: Added optional background network fetcher task (spawn_network_fetcher) supporting separate api_url, diff_api_url, and block_api_url, "mininginfo" nesting, string hashrate units, and custom User-Agent.
@@ -21,6 +22,22 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tracing::{info, warn};
+
+/// Formats hashrate (in MH/s) into a compact human-readable unit for terminal logs.
+fn format_hashrate_log(mh: f64) -> String {
+    if !mh.is_finite() || mh <= 0.0 {
+        return "0.00 KH/s".to_string();
+    }
+    if mh >= 1_000_000.0 {
+        format!("{:.2} TH/s", mh / 1_000_000.0)
+    } else if mh >= 1_000.0 {
+        format!("{:.2} GH/s", mh / 1_000.0)
+    } else if mh >= 1.0 {
+        format!("{:.2} MH/s", mh)
+    } else {
+        format!("{:.2} KH/s", mh * 1_000.0)
+    }
+}
 
 /// Parses a numeric or unit-suffixed string (e.g. "495.07324471 G") into a plain f64.
 fn parse_scaled_number(val: &Value) -> Option<f64> {
@@ -214,9 +231,39 @@ async fn spawn_network_fetcher(net_cfg: NetworkConfig, state: AppState) {
     }
 }
 
+/// Logs a concise periodic status summary for terminal / journald monitoring.
+async fn spawn_status_summary_logger(state: AppState) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    ticker.tick().await; // skip immediate startup tick
+    loop {
+        ticker.tick().await;
+        let st = state.status_snapshot().await;
+        let pool_name = st.active_pool.as_deref().unwrap_or("disconnected");
+        let ping_text = st
+            .pool_ping_ms
+            .map(|ms| format!("{}ms", ms))
+            .unwrap_or_else(|| "-".to_string());
+        info!(
+            "SUMMARY | pool={} (ping={}) | workers={}/{} | hashrate={} (avg={}) | shares={}/{}/{} | diff={:.4}",
+            pool_name,
+            ping_text,
+            st.active_workers,
+            st.inactive_workers,
+            format_hashrate_log(st.total_hashrate_mh_s),
+            format_hashrate_log(st.avg_hashrate_mh_s),
+            st.accepted,
+            st.rejected,
+            st.stale,
+            st.current_difficulty
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
+        .with_ansi(true)
+        .with_target(true)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info".into()),
@@ -232,16 +279,18 @@ async fn main() {
     });
 
     info!(
-        "Starting vrsc-xproxy v{} with {} upstream pool(s) (enable_actual_diff={})",
+        "Starting vrsc-xproxy v{} with {} upstream pool(s) (enable_actual_diff={}, network_enabled={})",
         env!("CARGO_PKG_VERSION"),
         cfg.pools.len(),
-        cfg.proxy.enable_actual_diff
+        cfg.proxy.enable_actual_diff,
+        cfg.network.enabled
     );
 
     let state = AppState::new(
         &cfg.pools,
         cfg.proxy.history_capacity,
         cfg.proxy.enable_actual_diff,
+        cfg.network.enabled,
     );
     let sub_ctx = Arc::new(RwLock::new(SubscribeContext::default()));
     let (bcast_tx, _) = broadcast::channel::<UpstreamEvent>(128);
@@ -257,6 +306,9 @@ async fn main() {
             hist_state.sample_history().await;
         }
     });
+
+    // Periodic 60s terminal summary log
+    tokio::spawn(spawn_status_summary_logger(state.clone()));
 
     // Optional periodic global VRSC network difficulty, hashrate & block height fetcher
     tokio::spawn(spawn_network_fetcher(cfg.network.clone(), state.clone()));
