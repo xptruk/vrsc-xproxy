@@ -2,6 +2,7 @@
 // File: src/stratum/upstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.2.5: Replaced random HashMap eviction with FIFO VecDeque<String> for job caching (MAX_CACHED_JOBS = 64), switched sub_ctx.try_read() to sub_ctx.read().await, and added warning logs when actual_diff cannot be computed.
 // - v1.2.4: Added enable_actual_diff parameter to run_upstream_loop and handle_connection so VerusHash v2.3 actual_diff computation is skipped when disabled in config.toml.
 // - v1.2.2: Wired VerusHash v2.3 FFI helper (compute_actual_diff) into submit_rx.recv() using cached JobContext (last 20 jobs) and extranonce1, forwarded actual_diff into state.record_share, and added periodic background TCP ping task (every 30s) via state.set_pool_ping.
 // - v1.0.0: Initial public release with TCP/TLS upstream Stratum client (aws_lc_rs), clean idle EOF handling, 256-bit target parsing, and automatic failover.
@@ -12,7 +13,7 @@ use crate::stratum::{verushash, DownstreamSubmit, SubscribeContext, UpstreamEven
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ pub type DownstreamReplyTx = mpsc::Sender<(u64, String)>;
 const DIFF1_TARGET_F64: f64 = 0x0000_0000_ffff_0000_u64 as f64 * 6.277_101_735_386_681_e57;
 const POOL_PING_INTERVAL_SECS: u64 = 30;
 const POOL_PING_TIMEOUT_SECS: u64 = 5;
-const MAX_CACHED_JOBS: usize = 20;
+const MAX_CACHED_JOBS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisconnectReason {
@@ -309,6 +310,7 @@ where
     let mut next_upstream_id: u64 = 100;
     let mut pending_shares: HashMap<u64, PendingShare> = HashMap::new();
     let mut jobs: HashMap<String, JobContext> = HashMap::new();
+    let mut job_order: VecDeque<String> = VecDeque::with_capacity(MAX_CACHED_JOBS);
     let mut line_buf = String::new();
 
     loop {
@@ -382,13 +384,17 @@ where
                                                     params[4].as_str(),
                                                     params[6].as_str(),
                                                 ) {
-                                                    if jobs.len() >= MAX_CACHED_JOBS {
-                                                        if let Some(first_key) = jobs.keys().next().cloned() {
-                                                            jobs.remove(&first_key);
+                                                    let job_key = job_id.to_string();
+                                                    if !jobs.contains_key(&job_key) {
+                                                        if job_order.len() >= MAX_CACHED_JOBS {
+                                                            if let Some(oldest_key) = job_order.pop_front() {
+                                                                jobs.remove(&oldest_key);
+                                                            }
                                                         }
+                                                        job_order.push_back(job_key.clone());
                                                     }
                                                     jobs.insert(
-                                                        job_id.to_string(),
+                                                        job_key,
                                                         JobContext {
                                                             version: version.to_string(),
                                                             prevhash: prevhash.to_string(),
@@ -496,31 +502,54 @@ where
                 }
 
                 let actual_diff: Option<f64> = if enable_actual_diff {
-                    payload
-                        .get("params")
-                        .and_then(|p| p.as_array())
-                        .and_then(|params| {
-                            if params.len() < 5 {
-                                return None;
+                    match payload.get("params").and_then(|p| p.as_array()) {
+                        Some(params) if params.len() >= 5 => {
+                            let job_id = params[1].as_str();
+                            let ntime = params[2].as_str();
+                            let nonce_tail = params[3].as_str();
+                            let solution = params[4].as_str();
+                            if let (Some(job_id), Some(ntime), Some(nonce_tail), Some(solution)) =
+                                (job_id, ntime, nonce_tail, solution)
+                            {
+                                if let Some(job) = jobs.get(job_id) {
+                                    let en1 = {
+                                        let ctx = sub_ctx.read().await;
+                                        ctx.extranonce1.clone()
+                                    };
+                                    let ad = verushash::compute_actual_diff(
+                                        &job.version,
+                                        &job.prevhash,
+                                        &job.merkleroot,
+                                        &job.reserved,
+                                        ntime,
+                                        &job.nbits,
+                                        &en1,
+                                        nonce_tail,
+                                        solution,
+                                    );
+                                    if ad.is_none() {
+                                        warn!(
+                                            "Failed to compute actual_diff for worker #{} (job_id={})",
+                                            submit.worker_id, job_id
+                                        );
+                                    }
+                                    ad
+                                } else {
+                                    warn!(
+                                        "Job context missing for actual_diff (worker #{}, job_id={}, cached={})",
+                                        submit.worker_id,
+                                        job_id,
+                                        jobs.len()
+                                    );
+                                    None
+                                }
+                            } else {
+                                warn!("Non-string submit params for worker #{}", submit.worker_id);
+                                None
                             }
-                            let job_id = params[1].as_str()?;
-                            let ntime = params[2].as_str()?;
-                            let nonce_tail = params[3].as_str()?;
-                            let solution = params[4].as_str()?;
-                            let job = jobs.get(job_id)?;
-                            let ctx = sub_ctx.try_read().ok()?;
-                            verushash::compute_actual_diff(
-                                &job.version,
-                                &job.prevhash,
-                                &job.merkleroot,
-                                &job.reserved,
-                                ntime,
-                                &job.nbits,
-                                &ctx.extranonce1,
-                                nonce_tail,
-                                solution,
-                            )
-                        })
+                        }
+                        _ => None,
+                    }
                 } else {
                     None
                 };
