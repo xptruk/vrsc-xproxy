@@ -2,7 +2,8 @@
 // File: src/stratum/downstream.rs
 // Author: Siptruk
 // Change Log:
-// - v1.2.4: Added graceful TCP shutdown and clear warning log when extranonce2 mux slots are exhausted (prevents silent drop or panic).
+// - v1.3.0: Added early non-Verus/multi-algo Stratum filtering (disconnects Ethash/RandomX/CryptoNight clients to protect mux slots) and basic Verus mining.submit payload validation (5 params, 8-hex-char ntime).
+// - v1.2.4: Added graceful shutdown and clear capacity-exhaustion warning log when mux_prefix_bytes worker slots are full.
 // - v1.2.2: Added lightweight Linux kernel TCP_INFO (tcpi_rtt) reader to track miner -> proxy ping_ms without root/raw sockets or extra dependencies.
 // - v1.0.0: Initial public release with downstream TCP Stratum server, idle timeout enforcement, and Verus mining.submit rewrite (params[3]).
 
@@ -21,6 +22,40 @@ use tracing::{debug, info, warn};
 pub type WorkerSenderMap = Arc<RwLock<HashMap<u64, mpsc::Sender<String>>>>;
 
 const WORKER_PING_INTERVAL_SECS: u64 = 10;
+
+/// Returns true for known non-Verus / multi-algo mining RPC methods (Ethash, RandomX, CryptoNight).
+fn is_non_verus_method(method: &str) -> bool {
+    matches!(
+        method,
+        "eth_submitLogin"
+            | "eth_getWork"
+            | "eth_submitWork"
+            | "eth_submitHashrate"
+            | "eth_sign"
+            | "login"
+            | "getjob"
+            | "submit"
+            | "keepalived"
+    )
+}
+
+/// Validates that a downstream mining.submit matches Verus/Equihash ordering:
+/// [worker, job_id, ntime (8 hex chars), nonce_tail, solution].
+fn is_valid_verus_submit(params: &[Value]) -> bool {
+    if params.len() < 5 {
+        return false;
+    }
+    let Some(ntime) = params[2].as_str() else {
+        return false;
+    };
+    if ntime.len() != 8 || !ntime.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Some(sol) = params[4].as_str() else {
+        return false;
+    };
+    !sol.is_empty() && sol.chars().all(|c| c.is_ascii_hexdigit())
+}
 
 /// Reads smoothed TCP RTT (in milliseconds) directly from the Linux kernel TCP_INFO socket option.
 /// Zero extra packets, zero root/raw-socket privileges, and zero extra crate dependencies.
@@ -96,8 +131,8 @@ pub async fn run_downstream_server(
         .await
         .expect("Failed to bind downstream Stratum TCP port");
     info!(
-        "Downstream Stratum server listening on {} (timeout={}s, mux_prefix_bytes={})",
-        bind_addr, client_timeout_secs, mux_prefix_bytes
+        "Downstream Stratum server listening on {} (timeout={}s)",
+        bind_addr, client_timeout_secs
     );
 
     let mux = Arc::new(Mutex::new(ExtranonceMux::new(mux_prefix_bytes)));
@@ -117,25 +152,24 @@ pub async fn run_downstream_server(
     loop {
         match listener.accept().await {
             Ok((mut stream, addr)) => {
-                let (prefix_opt, max_slots, prefix_bytes) = {
+                let worker_id = next_worker_id;
+                next_worker_id += 1;
+
+                let (prefix, max_slots, prefix_bytes) = {
                     let mut m = mux.lock().await;
                     (m.allocate_prefix(), m.max_slots(), m.prefix_bytes())
                 };
-
-                let prefix = match prefix_opt {
+                let prefix = match prefix {
                     Some(p) => p,
                     None => {
                         warn!(
-                            "Worker capacity reached ({}/{} slots used for mux_prefix_bytes={}); gracefully disconnecting {}",
-                            max_slots, max_slots, prefix_bytes, addr
+                            "Worker slot capacity full (mux_prefix_bytes={}, max_slots={}); rejecting connection from {}",
+                            prefix_bytes, max_slots, addr
                         );
                         let _ = stream.shutdown().await;
                         continue;
                     }
                 };
-
-                let worker_id = next_worker_id;
-                next_worker_id += 1;
 
                 let state_c = state.clone();
                 let sub_ctx_c = sub_ctx.clone();
@@ -228,10 +262,27 @@ async fn handle_worker(
                         }
                         let req: Value = match serde_json::from_str(trimmed) {
                             Ok(v) => v,
-                            Err(_) => continue,
+                            Err(_) => {
+                                warn!("Worker #{} ({}) sent non-JSON line; ignoring", worker_id, remote_addr);
+                                continue;
+                            }
                         };
                         let req_id = req.get("id").cloned().unwrap_or(Value::Null);
                         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+
+                        if is_non_verus_method(method) {
+                            warn!(
+                                "Rejected non-Verus protocol method '{}' from worker #{} ({}); freeing mux slot",
+                                method, worker_id, remote_addr
+                            );
+                            let err_resp = json!({
+                                "id": req_id,
+                                "result": Value::Null,
+                                "error": [20, "Unsupported protocol: Verus/Equihash Stratum only", Value::Null]
+                            });
+                            let _ = write_line(&mut write_half, &err_resp.to_string()).await;
+                            break;
+                        }
 
                         match method {
                             "mining.subscribe" => {
@@ -290,6 +341,24 @@ async fn handle_worker(
                                 }
                                 let mut payload = req.clone();
                                 let up_en2_sz = sub_ctx.read().await.extranonce2_size;
+                                let valid_submit = payload
+                                    .get("params")
+                                    .and_then(|p| p.as_array())
+                                    .map(|p| is_valid_verus_submit(p))
+                                    .unwrap_or(false);
+                                if !valid_submit {
+                                    warn!(
+                                        "Dropped invalid Verus mining.submit from worker #{} ({})",
+                                        worker_id, remote_addr
+                                    );
+                                    let err_resp = json!({
+                                        "id": req_id,
+                                        "result": false,
+                                        "error": [20, "Invalid Verus mining.submit format", Value::Null]
+                                    });
+                                    let _ = write_line(&mut write_half, &err_resp.to_string()).await;
+                                    continue;
+                                }
                                 if let Some(params) = payload.get_mut("params").and_then(|p| p.as_array_mut()) {
                                     // Verus / Equihash Stratum submit params:
                                     // [worker, job_id, ntime, nonce_tail (extranonce2), solution]
