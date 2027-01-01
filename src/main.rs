@@ -2,6 +2,7 @@
 // File: src/main.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Passed cfg.web.auth_credentials() into web::run_web_server for optional HTTP Basic Auth protection.
 // - v1.2.5: Passed cfg.network.enabled into AppState::new for /api/status dashboard auto-hide, enabled ANSI terminal log coloring, and added a periodic 60s metric summary log task.
 // - v1.2.4: Passed cfg.proxy.enable_actual_diff into AppState::new and upstream::run_upstream_loop so actual share difficulty computation and UI display follow config.toml.
 // - v1.2.1: Added "info" JSON nesting support and unit-aware difficulty parser (e.g. "495.07324471 G"), plus automatic block height fallback from diff_api_url.
@@ -315,8 +316,9 @@ async fn main() {
 
     let web_state = state.clone();
     let web_addr = cfg.web.listen.clone();
+    let web_auth = cfg.web.auth_credentials();
     let web_task = tokio::spawn(async move {
-        web::run_web_server(web_addr, web_state).await;
+        web::run_web_server(web_addr, web_auth, web_state).await;
     });
 
     let up_state = state.clone();

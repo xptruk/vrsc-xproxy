@@ -2,6 +2,7 @@
 // File: src/config.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Added optional Basic Auth fields (auth_user, auth_pass) to WebConfig with helper auth_credentials() so dashboard and API can be protected when exposed publicly.
 // - v1.2.4: Added enable_actual_diff toggle (default true) to ProxyConfig so actual share difficulty computation and UI display can be disabled via config.toml.
 // - v1.2.0: Added optional NetworkConfig section (`[network]`) with api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
 // - v1.0.0: Initial public release with TOML configuration loader and validation for proxy, web, and upstream pools.
@@ -35,6 +36,23 @@ pub struct ProxyConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebConfig {
     pub listen: String,
+    #[serde(default)]
+    pub auth_user: String,
+    #[serde(default)]
+    pub auth_pass: String,
+}
+
+impl WebConfig {
+    /// Returns Some((username, password)) when both Basic Auth fields are non-empty.
+    pub fn auth_credentials(&self) -> Option<(String, String)> {
+        let user = self.auth_user.trim();
+        let pass = self.auth_pass.trim();
+        if user.is_empty() || pass.is_empty() {
+            None
+        } else {
+            Some((user.to_string(), pass.to_string()))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

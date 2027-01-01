@@ -2,6 +2,7 @@
 # File: config.example.toml
 # Author: Siptruk
 # Change Log:
+# - v1.3.0: Documented optional HTTP Basic Auth fields (auth_user, auth_pass) under [web].
 # - v1.2.4: Changed default [web] listen bind IP to 127.0.0.1:8080, added enable_actual_diff toggle, and documented expected JSON structure for custom [network] API URLs.
 # - v1.2.0: Added optional [network] section with separate api_url, diff_api_url, and block_api_url for global VRSC network stats polling.
 # - v1.0.0: Initial public release configuration for downstream listener, upstream failover pools, and web dashboard.
@@ -24,6 +25,11 @@ enable_actual_diff = true
 # - "0.0.0.0:8080"   : All network interfaces (use when accessing from LAN or public VPS; ensure firewall rules)
 # - "<IP>:8080"      : Bind to one specific interface IP (e.g., LAN 192.168.1.10 or Tailscale/ZeroTier IP)
 listen = "127.0.0.1:8080"
+# Optional HTTP Basic Auth (protects dashboard, JSON API, and SSE stream).
+# Leave commented out, empty, or fill only one field to keep Basic Auth DISABLED.
+# Both auth_user and auth_pass must be non-empty to enable Basic Auth.
+# auth_user = "admin"
+# auth_pass = "change_this_password"
 
 [network]
 # Optional external JSON API polling for global VRSC network stats.
