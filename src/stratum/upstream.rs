@@ -2,6 +2,7 @@
 // File: src/stratum/upstream.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Added switch_rx channel (mpsc::Receiver<usize>) and DisconnectReason::ManualSwitch to support instant manual pool switching via POST /api/pools/switch without incrementing failovers.
 // - v1.2.5: Replaced random HashMap eviction with FIFO VecDeque<String> for job caching (MAX_CACHED_JOBS = 64), switched sub_ctx.try_read() to sub_ctx.read().await, and added warning logs when actual_diff cannot be computed.
 // - v1.2.4: Added enable_actual_diff parameter to run_upstream_loop and handle_connection so VerusHash v2.3 actual_diff computation is skipped when disabled in config.toml.
 // - v1.2.2: Wired VerusHash v2.3 FFI helper (compute_actual_diff) into submit_rx.recv() using cached JobContext (last 20 jobs) and extranonce1, forwarded actual_diff into state.record_share, and added periodic background TCP ping task (every 30s) via state.set_pool_ping.
@@ -35,6 +36,7 @@ const MAX_CACHED_JOBS: usize = 64;
 enum DisconnectReason {
     CleanClose,
     Error,
+    ManualSwitch(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +153,7 @@ fn parse_difficulty_value(val: &Value) -> Option<f64> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_upstream_loop(
     pools: Vec<PoolConfig>,
     enable_actual_diff: bool,
@@ -158,6 +161,7 @@ pub async fn run_upstream_loop(
     sub_ctx: Arc<RwLock<SubscribeContext>>,
     bcast_tx: broadcast::Sender<UpstreamEvent>,
     mut submit_rx: mpsc::Receiver<DownstreamSubmit>,
+    mut switch_rx: mpsc::Receiver<usize>,
     reply_tx: DownstreamReplyTx,
 ) {
     spawn_pool_pinger(pools.clone(), state.clone());
@@ -220,6 +224,7 @@ pub async fn run_upstream_loop(
                         &sub_ctx,
                         &bcast_tx,
                         &mut submit_rx,
+                        &mut switch_rx,
                         &reply_tx,
                     )
                     .await
@@ -243,6 +248,7 @@ pub async fn run_upstream_loop(
                 &sub_ctx,
                 &bcast_tx,
                 &mut submit_rx,
+                &mut switch_rx,
                 &reply_tx,
             )
             .await
@@ -255,14 +261,23 @@ pub async fn run_upstream_loop(
                     pool.name
                 );
                 state.set_pool_active(pool_idx, false, None).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
             }
             DisconnectReason::Error => {
                 state.record_pool_failover(pool_idx).await;
                 pool_idx = (pool_idx + 1) % pools.len();
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            DisconnectReason::ManualSwitch(target_idx) => {
+                let next_idx = target_idx % pools.len();
+                info!(
+                    "Manual pool switch requested: [{}] -> [{}]",
+                    pool.name, pools[next_idx].name
+                );
+                state.set_pool_active(pool_idx, false, None).await;
+                pool_idx = next_idx;
             }
         }
-
-        tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
 
@@ -278,6 +293,7 @@ async fn handle_connection<R, W>(
     sub_ctx: &Arc<RwLock<SubscribeContext>>,
     bcast_tx: &broadcast::Sender<UpstreamEvent>,
     submit_rx: &mut mpsc::Receiver<DownstreamSubmit>,
+    switch_rx: &mut mpsc::Receiver<usize>,
     reply_tx: &DownstreamReplyTx,
 ) -> DisconnectReason
 where
@@ -316,6 +332,9 @@ where
     loop {
         line_buf.clear();
         tokio::select! {
+            Some(target_idx) = switch_rx.recv() => {
+                return DisconnectReason::ManualSwitch(target_idx);
+            }
             read_res = reader.read_line(&mut line_buf) => {
                 match read_res {
                     Ok(0) => {

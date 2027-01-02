@@ -2,6 +2,7 @@
 // File: src/main.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Wired manual pool switch channel (mpsc::channel::<usize>) between web::run_web_server (POST /api/pools/switch) and upstream::run_upstream_loop.
 // - v1.3.0: Passed cfg.web.auth_credentials() into web::run_web_server for optional HTTP Basic Auth protection.
 // - v1.2.5: Passed cfg.network.enabled into AppState::new for /api/status dashboard auto-hide, enabled ANSI terminal log coloring, and added a periodic 60s metric summary log task.
 // - v1.2.4: Passed cfg.proxy.enable_actual_diff into AppState::new and upstream::run_upstream_loop so actual share difficulty computation and UI display follow config.toml.
@@ -297,6 +298,7 @@ async fn main() {
     let (bcast_tx, _) = broadcast::channel::<UpstreamEvent>(128);
     let (submit_tx, submit_rx) = mpsc::channel::<DownstreamSubmit>(256);
     let (reply_tx, reply_rx) = mpsc::channel::<(u64, String)>(256);
+    let (switch_tx, switch_rx) = mpsc::channel::<usize>(16);
 
     // Periodic hashrate ring-buffer sampling task
     let hist_state = state.clone();
@@ -318,7 +320,7 @@ async fn main() {
     let web_addr = cfg.web.listen.clone();
     let web_auth = cfg.web.auth_credentials();
     let web_task = tokio::spawn(async move {
-        web::run_web_server(web_addr, web_auth, web_state).await;
+        web::run_web_server(web_addr, web_auth, web_state, switch_tx).await;
     });
 
     let up_state = state.clone();
@@ -334,6 +336,7 @@ async fn main() {
             up_ctx,
             up_bcast,
             submit_rx,
+            switch_rx,
             reply_tx,
         )
         .await;

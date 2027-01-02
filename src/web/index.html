@@ -4,6 +4,7 @@ Project Name: vrsc-xproxy
 File: src/web/index.html
 Author: Siptruk
 Change Log:
+- v1.3.0: Added Reset Stats button (POST /api/stats/reset) in the header and per-pool Switch action button (POST /api/pools/switch) in the Upstream Pools table.
 - v1.2.5: Renamed header tooltip toggle label from "Tips" to "Info", added auto-hide support for the Network (VRSC) KPI card when network_enabled is false (with 5-column KPI grid adjustment), and wired real-time SSE (/api/events) with automatic fallback to 4s HTTP polling.
 - v1.2.4: Synced dashboard visibility with enable_actual_diff from /api/status (hides global Actual diff line, per-worker Actual diff line, and Top 50 Actual Shares panel when false, expanding Hashrate History to full width).
 - v1.2.3: Added header Tooltip toggle (default OFF), renamed Accepted Share Diff to TOTAL ACCEPTED SHARE, simplified WORKERS card label with colored inactive count, moved Uptime into header pill alongside Updated with inline SVG icons, kept Active Pool Latency & Ping on one line, expanded Top 5 Actual Shares to Top 50 with 5-row pagination, updated responsive KPI grid breakpoints (6x1 / 3x2 / 2x3 / 1x6), replaced global Avg Share/min with rolling 1m Share Rate computed via tick() and updateShareSub(), and displayed backend-calculated Effort (%) (effort_pct) on Total Accepted Share card and Workers table.
@@ -95,6 +96,12 @@ Change Log:
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.toggle-active {
       border-color: var(--accent); color: var(--accent); background: var(--accent-soft);
+    }
+    button.btn-sm {
+      padding: 3px 9px; font-size: 0.74rem; border-radius: 6px;
+    }
+    button.btn-danger:hover:not(:disabled) {
+      border-color: var(--bad); color: var(--bad);
     }
 
     /* Responsive KPI Grid: >1180px (6x1 or 5x1 when network hidden), <=1180px (3x2), <=640px (2x3), <=420px (1 col) */
@@ -358,6 +365,7 @@ Change Log:
             <span id="lastUpdated">--:--:--</span>
           </span>
         </div>
+        <button id="resetStatsBtn" class="btn-danger" type="button" title="Reset session share, diff, and history stats">Reset Stats</button>
         <button id="tipsToggle" type="button" title="Toggle info tooltips (?)">Info: Off</button>
         <button id="themeToggle" type="button">Theme</button>
       </div>
@@ -604,6 +612,7 @@ Change Log:
               <th>Shares</th>
               <th>Acc Diff</th>
               <th>Failovers</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody id="poolsBody"></tbody>
@@ -637,6 +646,44 @@ Change Log:
       localStorage.setItem('vrsc-xproxy-theme', next);
       syncThemeLabel();
     };
+
+    // Manual Reset Stats (POST /api/stats/reset)
+    const resetStatsBtn = document.getElementById('resetStatsBtn');
+    resetStatsBtn.addEventListener('click', async () => {
+      if (!confirm('Reset all session share, diff, failover, and history statistics?')) return;
+      resetStatsBtn.disabled = true;
+      try {
+        const res = await fetch('/api/stats/reset', { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        shareTimestamps = [];
+        lastAcceptedCount = 0;
+        workerShareTimestamps = {};
+        lastWorkerAccepted = {};
+        topSharesPage = 1;
+        await refresh();
+      } catch (e) {
+        alert('Failed to reset stats: ' + e.message);
+      } finally {
+        resetStatsBtn.disabled = false;
+      }
+    });
+
+    // Manual Pool Switch (POST /api/pools/switch)
+    async function switchPool(poolName) {
+      if (!confirm(`Switch active upstream pool to "${poolName}"?`)) return;
+      try {
+        const res = await fetch('/api/pools/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: poolName })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await refresh();
+      } catch (e) {
+        alert('Failed to switch pool: ' + e.message);
+      }
+    }
+    window.switchPool = switchPool;
 
     // Info Tooltip (?) toggle — default OFF
     const savedTips = localStorage.getItem('vrsc-xproxy-tooltips') || 'off';
@@ -1212,16 +1259,20 @@ Change Log:
       renderWorkers(cachedWorkers);
 
       document.getElementById('poolsBody').innerHTML = pools.map(p => `<tr>
-        <td><strong>${p.name}</strong></td>
-        <td><code>${p.endpoint}</code></td>
-        <td>${p.tls ? 'Yes' : 'No'}</td>
-        <td><span class="badge ${p.active ? 'active' : 'standby'}">${p.active ? 'Active' : 'Standby'}</span></td>
-        <td>${formatPing(p.latency_ms)}</td>
-        <td>${formatPing(p.ping_ms)}</td>
-        <td>${p.accepted} / ${p.rejected} / ${p.stale}</td>
-        <td>${formatDiff(p.accepted_diff)}</td>
-        <td>${p.failovers}</td>
-      </tr>`).join('');
+          <td><strong>${p.name}</strong></td>
+          <td><code>${p.endpoint}</code></td>
+          <td>${p.tls ? 'Yes' : 'No'}</td>
+          <td><span class="badge ${p.active ? 'active' : 'standby'}">${p.active ? 'Active' : 'Standby'}</span></td>
+          <td>${formatPing(p.latency_ms)}</td>
+          <td>${formatPing(p.ping_ms)}</td>
+          <td>${p.accepted} / ${p.rejected} / ${p.stale}</td>
+          <td>${formatDiff(p.accepted_diff)}</td>
+          <td>${p.failovers}</td>
+          <td>${p.active
+            ? '<span class="cell-sub">-</span>'
+            : `<button type="button" class="btn-sm" onclick="switchPool('${p.name.replace(/'/g, "\\'")}')">Switch</button>`
+          }</td>
+        </tr>`).join('');
 
       document.getElementById('lastUpdated').textContent =
         new Date().toLocaleTimeString('en-US', { hour12: false });

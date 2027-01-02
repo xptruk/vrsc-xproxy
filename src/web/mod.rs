@@ -2,6 +2,7 @@
 // File: src/web/mod.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Added POST /api/pools/switch (manual pool failover switching via switch_tx) and POST /api/stats/reset (in-memory stats reset), both protected by optional HTTP Basic Auth middleware.
 // - v1.3.0: Added optional HTTP Basic Auth middleware protecting the dashboard, JSON API, and SSE /api/events stream when auth_user and auth_pass are configured under [web], using a built-in Base64 encoder (zero extra crate dependencies).
 // - v1.2.5: Added optional /api/events Server-Sent Events (SSE) stream pushing status, workers, and pools snapshots every 2s as an alternative to 4s HTTP polling.
 // - v1.0.0: Initial public release with Axum HTTP server serving embedded dashboard and JSON API routes.
@@ -12,22 +13,42 @@ use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tracing::info;
 
 const INDEX_HTML: &str = include_str!("index.html");
+
+#[derive(Clone)]
+struct WebState {
+    app: AppState,
+    switch_tx: mpsc::Sender<usize>,
+}
 
 #[derive(Serialize)]
 struct SsePayload {
     status: crate::state::StatusSnapshot,
     workers: Vec<crate::state::WorkerSnapshot>,
     pools: Vec<crate::state::PoolSnapshot>,
+}
+
+#[derive(Deserialize, Default)]
+struct SwitchPoolRequest {
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ActionResponse {
+    ok: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_pool: Option<String>,
 }
 
 /// Minimal standard Base64 encoder (RFC 4648) to avoid adding an extra crate dependency.
@@ -87,22 +108,70 @@ async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
-async fn api_status(State(state): State<AppState>) -> Json<crate::state::StatusSnapshot> {
-    Json(state.status_snapshot().await)
+async fn api_status(State(ws): State<WebState>) -> Json<crate::state::StatusSnapshot> {
+    Json(ws.app.status_snapshot().await)
 }
 
-async fn api_workers(State(state): State<AppState>) -> Json<Vec<crate::state::WorkerSnapshot>> {
-    Json(state.workers_snapshot().await)
+async fn api_workers(State(ws): State<WebState>) -> Json<Vec<crate::state::WorkerSnapshot>> {
+    Json(ws.app.workers_snapshot().await)
 }
 
-async fn api_pools(State(state): State<AppState>) -> Json<Vec<crate::state::PoolSnapshot>> {
-    Json(state.pools_snapshot().await)
+async fn api_pools(State(ws): State<WebState>) -> Json<Vec<crate::state::PoolSnapshot>> {
+    Json(ws.app.pools_snapshot().await)
+}
+
+async fn api_pools_switch(
+    State(ws): State<WebState>,
+    payload: Option<Json<SwitchPoolRequest>>,
+) -> (StatusCode, Json<ActionResponse>) {
+    let target_name = payload.and_then(|Json(p)| p.name);
+    match ws.app.resolve_pool_switch(target_name.as_deref()).await {
+        Ok((idx, name)) => match ws.switch_tx.send(idx).await {
+            Ok(()) => {
+                info!("Manual pool switch queued via API -> [{}]", name);
+                (
+                    StatusCode::OK,
+                    Json(ActionResponse {
+                        ok: true,
+                        message: format!("Switching to pool '{}'", name),
+                        target_pool: Some(name),
+                    }),
+                )
+            }
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ActionResponse {
+                    ok: false,
+                    message: "Upstream switch channel closed".to_string(),
+                    target_pool: None,
+                }),
+            ),
+        },
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(ActionResponse {
+                ok: false,
+                message: err,
+                target_pool: None,
+            }),
+        ),
+    }
+}
+
+async fn api_stats_reset(State(ws): State<WebState>) -> Json<ActionResponse> {
+    ws.app.reset_stats().await;
+    info!("Session statistics reset via API");
+    Json(ActionResponse {
+        ok: true,
+        message: "Statistics reset successfully".to_string(),
+        target_pool: None,
+    })
 }
 
 async fn api_events(
-    State(state): State<AppState>,
+    State(ws): State<WebState>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    let stream = futures_util::stream::unfold(state, |st| async move {
+    let stream = futures_util::stream::unfold(ws.app, |st| async move {
         let payload = SsePayload {
             status: st.status_snapshot().await,
             workers: st.workers_snapshot().await,
@@ -121,6 +190,7 @@ pub async fn run_web_server(
     bind_addr: String,
     auth_creds: Option<(String, String)>,
     state: AppState,
+    switch_tx: mpsc::Sender<usize>,
 ) {
     let expected_header = auth_creds.map(|(user, pass)| {
         let token = base64_encode(format!("{}:{}", user, pass).as_bytes());
@@ -128,18 +198,24 @@ pub async fn run_web_server(
     });
 
     let auth_enabled = expected_header.is_some();
+    let web_state = WebState {
+        app: state,
+        switch_tx,
+    };
 
     let app = Router::new()
         .route("/", get(index))
         .route("/api/status", get(api_status))
         .route("/api/workers", get(api_workers))
         .route("/api/pools", get(api_pools))
+        .route("/api/pools/switch", post(api_pools_switch))
+        .route("/api/stats/reset", post(api_stats_reset))
         .route("/api/events", get(api_events))
         .layer(middleware::from_fn_with_state(
             expected_header,
             basic_auth_middleware,
         ))
-        .with_state(state);
+        .with_state(web_state);
 
     let listener = TcpListener::bind(&bind_addr)
         .await

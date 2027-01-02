@@ -2,6 +2,7 @@
 // File: src/state.rs
 // Author: Siptruk
 // Change Log:
+// - v1.3.0: Added resolve_pool_switch and reset_stats helpers to support manual pool failover switching (POST /api/pools/switch) and in-memory stats reset (POST /api/stats/reset).
 // - v1.2.5: Added network_enabled flag to InnerState, AppState::new, and StatusSnapshot so /api/status syncs Network (VRSC) KPI card visibility with [network] enabled in config.toml.
 // - v1.2.4: Added enable_actual_diff flag to InnerState, AppState::new, and StatusSnapshot so /api/status syncs actual share difficulty visibility with config.toml and skips top_shares recording when disabled.
 // - v1.2.3: Increased top_shares retention cap from 5 to 50 (MAX_TOP_SHARES) to support paginated Top 50 Actual Shares view in the dashboard, and added global & per-worker effort_pct calculated against network_difficulty.
@@ -443,6 +444,56 @@ impl AppState {
             pool.active = false;
             pool.failovers += 1;
         }
+    }
+
+    /// Resolves a manual pool switch target by name, or advances to the next configured pool when `target` is None/empty.
+    pub async fn resolve_pool_switch(&self, target: Option<&str>) -> Result<(usize, String), String> {
+        let st = self.inner.read().await;
+        if st.pools.is_empty() {
+            return Err("No upstream pools configured".to_string());
+        }
+        let cleaned = target.map(|s| s.trim()).filter(|s| !s.is_empty());
+        if let Some(name) = cleaned {
+            st.pools
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.name.eq_ignore_ascii_case(name))
+                .map(|(i, p)| (i, p.name.clone()))
+                .ok_or_else(|| format!("Pool '{}' not found", name))
+        } else {
+            let next_idx = match st.active_pool_idx {
+                Some(cur) => (cur + 1) % st.pools.len(),
+                None => 0,
+            };
+            Ok((next_idx, st.pools[next_idx].name.clone()))
+        }
+    }
+
+    /// Resets session share/diff/failover counters, top shares, hashrate history, and removes offline worker records.
+    pub async fn reset_stats(&self) {
+        let mut st = self.inner.write().await;
+        let now = now_unix_secs();
+        st.started_at = now;
+        for pool in &mut st.pools {
+            pool.accepted = 0;
+            pool.rejected = 0;
+            pool.stale = 0;
+            pool.accepted_diff = 0.0;
+            pool.failovers = 0;
+        }
+        st.workers.retain(|_, w| w.active);
+        for w in st.workers.values_mut() {
+            w.connected_at = now;
+            w.last_share_at = None;
+            w.accepted = 0;
+            w.rejected = 0;
+            w.stale = 0;
+            w.accepted_diff = 0.0;
+            w.actual_accepted_diff = 0.0;
+            w.recent_shares.clear();
+        }
+        st.top_shares.clear();
+        st.history.clear();
     }
 
     pub async fn set_difficulty(&self, diff: f64) {
